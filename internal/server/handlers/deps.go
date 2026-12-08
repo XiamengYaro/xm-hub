@@ -15,6 +15,7 @@ import (
 	"xm-hub/internal/server/assets"
 	"xm-hub/internal/server/backup"
 	"xm-hub/internal/server/frp"
+	"xm-hub/internal/server/notify"
 	"xm-hub/internal/server/weather"
 )
 
@@ -25,6 +26,8 @@ type HubInterface interface {
 	GetAllProbes() map[string]protocol.ProbeResult
 	GetLiveContainers(hostID string) (protocol.DockerSnapshot, bool)
 	ExecuteDockerCommand(ctx context.Context, hostID, containerID, action string) (protocol.CommandResult, error)
+	ExecuteDockerLogs(ctx context.Context, hostID, containerID string, tail int) (protocol.DockerLogsResp, error)
+	ExecuteDockerStats(ctx context.Context, hostID string) (protocol.DockerStatsResp, error)
 	ExecuteLocalHTTP(ctx context.Context, hostID string, req protocol.LocalHTTPReq) (protocol.LocalHTTPResp, error)
 	DisconnectAgent(hostID string)
 }
@@ -41,6 +44,7 @@ type Deps struct {
 	Backup   *backup.Manager
 	FRP      *frp.Manager
 	Weather  *weather.Service
+	Alerts   *notify.Engine
 	Limiter  *auth.RateLimiter
 	AuthMode string
 	Version  string

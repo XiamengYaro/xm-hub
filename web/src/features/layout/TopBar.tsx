@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   Cloud,
   CloudRain,
   CloudSnow,
   Globe,
   Home,
   LayoutGrid,
+  LogIn,
   LogOut,
   Moon,
   Network,
@@ -28,7 +30,13 @@ import { useHostsStore } from '../../stores/useHostsStore';
 import type { NetworkMode } from '../../types/api';
 import { SKIN_OPTIONS } from '../settings/AppearanceDrawer';
 
-export function TopBar() {
+export function TopBar({
+  readOnly = false,
+  onGuestLogin,
+}: {
+  readOnly?: boolean;
+  onGuestLogin?: () => void;
+}) {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const setAuthenticated = useAppStore((s) => s.setAuthenticated);
   const networkMode = useAppStore((s) => s.networkMode);
@@ -38,6 +46,7 @@ export function TopBar() {
   const editMode = useAppStore((s) => s.editMode);
   const setEditMode = useAppStore((s) => s.setEditMode);
   const setHostsDrawerOpen = useAppStore((s) => s.setHostsDrawerOpen);
+  const setAlertsDrawerOpen = useAppStore((s) => s.setAlertsDrawerOpen);
   const appearanceOpen = useAppStore((s) => s.appearanceOpen);
   const setAppearanceOpen = useAppStore((s) => s.setAppearanceOpen);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
@@ -265,54 +274,67 @@ export function TopBar() {
             <span>{networkLabel}</span>
           </button>
 
-          {/* Hosts Live Pill */}
-          <button
-            onClick={() => setHostsDrawerOpen(true)}
-            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] flex items-center gap-2 transition cursor-pointer"
-          >
-            <Server size={13} className="text-sky-400" />
-            <span className="tabular-nums">
-              {onlineHosts}/{hosts.length} 在线
-            </span>
-            {localHost?.metrics && (
-              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular-nums border-l border-[var(--card-border)] pl-2">
-                <Activity size={11} className="text-emerald-400" />
-                {localHost.metrics.cpu_pct.toFixed(0)}%
-              </span>
-            )}
-          </button>
+          {!readOnly && (
+            <>
+              {/* Hosts Live Pill */}
+              <button
+                onClick={() => setHostsDrawerOpen(true)}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] flex items-center gap-2 transition cursor-pointer"
+              >
+                <Server size={13} className="text-sky-400" />
+                <span className="tabular-nums">
+                  {onlineHosts}/{hosts.length} 在线
+                </span>
+                {localHost?.metrics && (
+                  <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular-nums border-l border-[var(--card-border)] pl-2">
+                    <Activity size={11} className="text-emerald-400" />
+                    {localHost.metrics.cpu_pct.toFixed(0)}%
+                  </span>
+                )}
+              </button>
 
-          {/* FRP Tunnels Pill */}
-          <button
-            onClick={() => openFrpDrawer('tunnels')}
-            title="打开 FRP 内网穿透与流量面板"
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Network
-              size={13}
-              className={frpOverview?.frpc_ok ? 'text-emerald-400' : 'text-[var(--text-secondary)]'}
-            />
-            <span>FRP</span>
-            {frpOverview?.configured && (
-              <span className="hidden sm:inline text-[11px] text-[var(--text-secondary)] tabular-nums">
-                {frpOnlineCount}
-              </span>
-            )}
-          </button>
+              {/* FRP Tunnels Pill */}
+              <button
+                onClick={() => openFrpDrawer('tunnels')}
+                title="打开 FRP 内网穿透与流量面板"
+                className="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Network
+                  size={13}
+                  className={frpOverview?.frpc_ok ? 'text-emerald-400' : 'text-[var(--text-secondary)]'}
+                />
+                <span>FRP</span>
+                {frpOverview?.configured && (
+                  <span className="hidden sm:inline text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    {frpOnlineCount}
+                  </span>
+                )}
+              </button>
 
-          {/* Edit Mode Toggle */}
-          <button
-            onClick={() => setEditMode(!editMode)}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border ${
-              editMode
-                ? 'bg-sky-500 text-slate-950 border-sky-400'
-                : 'bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] text-[var(--text-secondary)] border-[var(--card-border)]'
-            }`}
-            title="切换编辑与拖拽排序模式"
-          >
-            <Pencil size={13} />
-            <span className="hidden md:inline">{editMode ? '完成编辑' : '编辑'}</span>
-          </button>
+              {/* Alerts Bell */}
+              <button
+                onClick={() => setAlertsDrawerOpen(true)}
+                title="告警通知与历史"
+                className="p-2 rounded-xl bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] text-[var(--text-secondary)] cursor-pointer"
+              >
+                <Bell size={14} />
+              </button>
+
+              {/* Edit Mode Toggle */}
+              <button
+                onClick={() => setEditMode(!editMode)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border ${
+                  editMode
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] text-[var(--text-secondary)] border-[var(--card-border)]'
+                }`}
+                title="切换编辑与拖拽排序模式"
+              >
+                <Pencil size={13} />
+                <span className="hidden md:inline">{editMode ? '完成编辑' : '编辑'}</span>
+              </button>
+            </>
+          )}
 
           {/* Light / Dark */}
           <button
@@ -323,29 +345,44 @@ export function TopBar() {
             {effectiveTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           </button>
 
-          {/* Appearance Popover Toggle */}
-          <button
-            onClick={() => setAppearanceOpen(!appearanceOpen)}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
-              appearanceOpen
-                ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                : 'bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] text-[var(--text-secondary)] border-[var(--card-border)]'
-            }`}
-            style={appearanceOpen ? { borderColor: 'var(--accent)' } : undefined}
-            title="切换视觉风格与外观设置"
-          >
-            <Palette size={14} style={{ color: 'var(--accent)' }} />
-            <span className="hidden sm:inline">风格 · {activeSkinName}</span>
-          </button>
+          {!readOnly && (
+            <>
+              {/* Appearance Popover Toggle */}
+              <button
+                onClick={() => setAppearanceOpen(!appearanceOpen)}
+                className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
+                  appearanceOpen
+                    ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] text-[var(--text-secondary)] border-[var(--card-border)]'
+                }`}
+                style={appearanceOpen ? { borderColor: 'var(--accent)' } : undefined}
+                title="切换视觉风格与外观设置"
+              >
+                <Palette size={14} style={{ color: 'var(--accent)' }} />
+                <span className="hidden sm:inline">风格 · {activeSkinName}</span>
+              </button>
 
-          {/* Logout */}
-          {bootstrap?.auth_mode === 'local' && (
+              {/* Logout */}
+              {bootstrap?.auth_mode === 'local' && (
+                <button
+                  onClick={() => void handleLogout()}
+                  className="p-2 rounded-xl bg-[var(--surface-pill)] hover:bg-rose-500/20 border border-[var(--card-border)] text-[var(--text-secondary)] hover:text-rose-300 cursor-pointer"
+                  title="退出登录"
+                >
+                  <LogOut size={14} />
+                </button>
+              )}
+            </>
+          )}
+
+          {readOnly && onGuestLogin && (
             <button
-              onClick={() => void handleLogout()}
-              className="p-2 rounded-xl bg-[var(--surface-pill)] hover:bg-rose-500/20 border border-[var(--card-border)] text-[var(--text-secondary)] hover:text-rose-300 cursor-pointer"
-              title="退出登录"
+              onClick={onGuestLogin}
+              className="px-3 py-1.5 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)' }}
             >
-              <LogOut size={14} />
+              <LogIn size={13} />
+              <span>登录管理</span>
             </button>
           )}
         </div>

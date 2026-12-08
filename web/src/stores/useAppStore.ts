@@ -109,8 +109,10 @@ interface AppState {
   activeWorkspaceId: string;
   editMode: boolean;
   hostsDrawerOpen: boolean;
+  alertsDrawerOpen: boolean;
   appearanceOpen: boolean;
   commandOpen: boolean;
+  guestViewMode: boolean;
   studioTab: StudioTab;
   appearance: AppearanceSettings;
   weather: WeatherData | null;
@@ -123,8 +125,10 @@ interface AppState {
   setActiveWorkspaceId: (id: string) => void;
   setEditMode: (v: boolean) => void;
   setHostsDrawerOpen: (v: boolean) => void;
+  setAlertsDrawerOpen: (v: boolean) => void;
   setAppearanceOpen: (v: boolean, tab?: StudioTab) => void;
   setCommandOpen: (v: boolean) => void;
+  setGuestViewMode: (v: boolean) => void;
   setStudioTab: (tab: StudioTab) => void;
   setAppearance: (app: AppearanceSettings) => void;
   updateAppearanceLocal: (partial: Partial<AppearanceSettings>) => void;
@@ -149,8 +153,10 @@ export const useAppStore = create<AppState>((set, get) => {
     activeWorkspaceId: '',
     editMode: false,
     hostsDrawerOpen: false,
+    alertsDrawerOpen: false,
     appearanceOpen: false,
     commandOpen: false,
+    guestViewMode: false,
     studioTab: 'skin',
     appearance: DEFAULT_APPEARANCE,
     weather: null,
@@ -199,12 +205,14 @@ export const useAppStore = create<AppState>((set, get) => {
     setActiveWorkspaceId: (id) => set({ activeWorkspaceId: id }),
     setEditMode: (v) => set({ editMode: v }),
     setHostsDrawerOpen: (v) => set({ hostsDrawerOpen: v }),
+    setAlertsDrawerOpen: (v) => set({ alertsDrawerOpen: v }),
     setAppearanceOpen: (v, tab) =>
       set((s) => ({
         appearanceOpen: v,
         studioTab: tab ?? s.studioTab,
       })),
     setCommandOpen: (v) => set({ commandOpen: v }),
+    setGuestViewMode: (v) => set({ guestViewMode: v }),
     setStudioTab: (tab) => set({ studioTab: tab }),
 
     setAppearance: (app) => {

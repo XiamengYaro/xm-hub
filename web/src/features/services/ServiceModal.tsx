@@ -46,6 +46,8 @@ export function ServiceModal({
   const [iconValue, setIconValue] = useState('Globe');
   const [iconStyle, setIconStyle] = useState<IconStyle>({ bg_color: 'rgba(56, 189, 248, 0.16)' });
   const [tagsInput, setTagsInput] = useState('');
+  const [notesContent, setNotesContent] = useState('');
+  const [isPublic, setIsPublic] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -72,6 +74,8 @@ export function ServiceModal({
     setIconValue(src.icon_value || 'Globe');
     setIconStyle(src.icon_style || { bg_color: 'rgba(56, 189, 248, 0.16)' });
     setTagsInput((src.tags || []).join(', '));
+    setNotesContent(typeof src.widget_config?.content === 'string' ? src.widget_config.content : '');
+    setIsPublic(Boolean(src.is_public));
   }, [open, editingService, adoptDraft, defaultGroupId, groups]);
 
   useEffect(() => {
@@ -104,13 +108,18 @@ export function ServiceModal({
       card_size: widgetType === 'host_stats' ? '2x2' : cardSize,
       widget_type: widgetType,
       widget_config:
-        widgetType === 'host_stats' ? { host_id: hostId || 'local' } : {},
+        widgetType === 'host_stats'
+          ? { host_id: hostId || 'local' }
+          : widgetType === 'notes'
+            ? { content: notesContent }
+            : {},
       host_id: hostId || null,
       container_name: widgetType === 'service' && containerName ? containerName : null,
       internal_url: internalUrl.trim(),
       external_url: externalUrl.trim(),
       probe_type: widgetType === 'service' ? probeType : 'none',
       probe_target: probeTarget.trim(),
+      is_public: widgetType === 'notes' || widgetType === 'frp_stats' ? false : isPublic,
       icon_type: iconType,
       icon_value: iconValue.trim() || 'Globe',
       icon_style: iconStyle,
@@ -175,6 +184,8 @@ export function ServiceModal({
                 <option value="service">服务入口卡片</option>
                 <option value="host_stats">主机实时监控微件 (2x2)</option>
                 <option value="clock_weather">时钟与天气微件</option>
+                <option value="frp_stats">FRP 穿透概览微件</option>
+                <option value="notes">运维便签微件</option>
               </select>
             </div>
 
@@ -403,6 +414,31 @@ export function ServiceModal({
               className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--card-border)]"
             />
           </div>
+
+          {widgetType === 'notes' && (
+            <div>
+              <label className="block mb-1 text-[var(--text-secondary)]">便签内容</label>
+              <textarea
+                rows={4}
+                value={notesContent}
+                onChange={(e) => setNotesContent(e.target.value)}
+                placeholder="记录端口分配、维护说明或日常备忘..."
+                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--card-border)]"
+              />
+            </div>
+          )}
+
+          {(widgetType === 'service' || widgetType === 'clock_weather') && (
+            <label className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isPublic}
+                onChange={(e) => setIsPublic(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>在访客只读模式中公开展示（仅外网入口，不暴露内网地址与主机信息）</span>
+            </label>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button

@@ -73,7 +73,7 @@ type Service struct {
 	InternalURL   string          `json:"internal_url"`
 	ExternalURL   string          `json:"external_url"`
 	CardSize      string          `json:"card_size"`   // 1x1 | 2x1 | 2x2
-	WidgetType    string          `json:"widget_type"` // service | host_stats | clock_weather
+	WidgetType    string          `json:"widget_type"` // service | host_stats | clock_weather | frp_stats | notes
 	WidgetConfig  json.RawMessage `json:"widget_config"`
 	IconType      string          `json:"icon_type"` // upload | favicon | library | text | lucide
 	IconValue     string          `json:"icon_value"`
@@ -81,6 +81,7 @@ type Service struct {
 	ProbeType     string          `json:"probe_type"` // none | http | tcp
 	ProbeTarget   string          `json:"probe_target"`
 	Tags          []string        `json:"tags"`
+	IsPublic      bool            `json:"is_public"`
 	SortOrder     int             `json:"sort_order"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
@@ -115,6 +116,42 @@ type HostMetricSample struct {
 	NetTxBps uint64  `json:"net_tx_bps"`
 	TempC    float64 `json:"temp_c"`
 	TSUnix   int64   `json:"ts_unix"`
+}
+
+type ServiceProbeSample struct {
+	ID           int64  `json:"id"`
+	ServiceID    string `json:"service_id"`
+	Up           bool   `json:"up"`
+	LatencyMs    int64  `json:"latency_ms"`
+	StatusCode   int    `json:"status_code"`
+	CertDaysLeft *int   `json:"cert_days_left,omitempty"`
+	TSUnix       int64  `json:"ts_unix"`
+}
+
+type AlertEvent struct {
+	ID           int64     `json:"id"`
+	RuleKey      string    `json:"rule_key"`
+	Level        string    `json:"level"` // info | warn | critical
+	Source       string    `json:"source"`
+	Title        string    `json:"title"`
+	Message      string    `json:"message"`
+	SentChannels []string  `json:"sent_channels"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type WOLDevice struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	MacAddr     string    `json:"mac_addr"`
+	BroadcastIP string    `json:"broadcast_ip"`
+	Port        int       `json:"port"`
+	HostID      *string   `json:"host_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type GuestModeSettings struct {
+	Enabled bool   `json:"enabled"`
+	Title   string `json:"title"`
 }
 
 type AppearanceSettings struct {

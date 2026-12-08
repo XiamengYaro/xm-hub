@@ -1,32 +1,39 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   Box,
   Check,
   Copy,
+  Download,
+  FileText,
   HardDrive,
   KeyRound,
+  Layers,
   Lock,
   Network,
   Pencil,
   Play,
   Plus,
+  Power,
   RefreshCw,
   RotateCw,
+  Search,
   ShieldCheck,
   Square,
   Thermometer,
   Trash2,
   X,
 } from 'lucide-react';
+import { api } from '../../api/client';
 import { HostOSIcon } from '../../components/HostOSIcon';
 import { Sparkline } from '../../components/Sparkline';
 import { formatBps, formatBytes, formatUptime } from '../../lib/network';
 import { useAppStore } from '../../stores/useAppStore';
 import { useFrpStore } from '../../stores/useFrpStore';
 import { useHostsStore } from '../../stores/useHostsStore';
-import type { ContainerInfo, Host, Service } from '../../types/api';
+import type { ContainerInfo, Host, Service, WOLDevice } from '../../types/api';
 
 type PlatformKind = 'docker' | 'linux' | 'macos' | 'windows' | 'probe_only';
 
@@ -40,9 +47,12 @@ export function HostsDrawer({ onAdoptContainer }: HostsDrawerProps) {
 
   const hosts = useHostsStore((s) => s.hosts);
   const containersByHost = useHostsStore((s) => s.containersByHost);
+  const statsByHost = useHostsStore((s) => s.statsByHost);
   const metricsHistory = useHostsStore((s) => s.metricsHistory);
   const fetchHosts = useHostsStore((s) => s.fetchHosts);
   const fetchContainers = useHostsStore((s) => s.fetchContainers);
+  const fetchContainerStats = useHostsStore((s) => s.fetchContainerStats);
+  const fetchContainerLogs = useHostsStore((s) => s.fetchContainerLogs);
   const fetchMetricsHistory = useHostsStore((s) => s.fetchMetricsHistory);
   const containerAction = useHostsStore((s) => s.containerAction);
   const createHost = useHostsStore((s) => s.createHost);
@@ -54,6 +64,23 @@ export function HostsDrawer({ onAdoptContainer }: HostsDrawerProps) {
   const [selectedId, setSelectedId] = useState<string>('local');
   const [range, setRange] = useState<'1h' | '24h'>('1h');
   const [loadingContainers, setLoadingContainers] = useState(false);
+  const [loadingStats, setLoadingStats] = useState(false);
+  const [groupByCompose, setGroupByCompose] = useState(true);
+  const [showStatsView, setShowStatsView] = useState(false);
+  const [logsModal, setLogsModal] = useState<{
+    cid: string;
+    name: string;
+    logs: string;
+    tail: number;
+    loading: boolean;
+    query: string;
+  } | null>(null);
+  const [wolDevices, setWolDevices] = useState<WOLDevice[]>([]);
+  const [wolFormOpen, setWolFormOpen] = useState(false);
+  const [wolName, setWolName] = useState('');
+  const [wolMac, setWolMac] = useState('');
+  const [wolBroadcast, setWolBroadcast] = useState('255.255.255.255');
+  const [wakingId, setWakingId] = useState('');
   const [busyContainer, setBusyContainer] = useState<string>('');
   const [actionError, setActionError] = useState('');
 
@@ -75,6 +102,10 @@ export function HostsDrawer({ onAdoptContainer }: HostsDrawerProps) {
   useEffect(() => {
     if (!open) return;
     void fetchHosts().catch(() => {});
+    void api
+      .listWOLDevices()
+      .then((d) => setWolDevices(d || []))
+      .catch(() => {});
   }, [open, fetchHosts]);
 
   useEffect(() => {
@@ -448,16 +479,59 @@ export function HostsDrawer({ onAdoptContainer }: HostsDrawerProps) {
                       </span>
                     )}
                   </div>
-                  <button
-                    onClick={() => {
-                      setLoadingContainers(true);
-                      void fetchContainers(selectedHost.id).finally(() => setLoadingContainers(false));
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-[var(--surface-pill)] text-[var(--text-secondary)] cursor-pointer"
-                    title="刷新容器列表"
-                  >
-                    <RefreshCw size={13} className={loadingContainers ? 'animate-spin' : ''} />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {snap?.docker_enabled && (
+                      <>
+                        <button
+                          onClick={() => setGroupByCompose(!groupByCompose)}
+                          className={`px-2 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer ${
+                            groupByCompose
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'bg-[var(--surface-pill)] text-[var(--text-secondary)]'
+                          }`}
+                          title="按 Docker Compose 项目分组"
+                        >
+                          <Layers size={12} />
+                          <span>Compose</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            const next = !showStatsView;
+                            setShowStatsView(next);
+                            if (next) {
+                              setLoadingStats(true);
+                              void fetchContainerStats(selectedHost.id)
+                                .catch((e) => setActionError((e as Error).message))
+                                .finally(() => setLoadingStats(false));
+                            }
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer ${
+                            showStatsView
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'bg-[var(--surface-pill)] text-[var(--text-secondary)]'
+                          }`}
+                          title="实时 CPU / 内存占用排行"
+                        >
+                          <Activity size={12} className={loadingStats ? 'animate-pulse' : ''} />
+                          <span>资源占用</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => {
+                        setLoadingContainers(true);
+                        void fetchContainers(selectedHost.id).finally(() => setLoadingContainers(false));
+                        if (showStatsView) {
+                          setLoadingStats(true);
+                          void fetchContainerStats(selectedHost.id).finally(() => setLoadingStats(false));
+                        }
+                      }}
+                      className="p-1.5 rounded-lg hover:bg-[var(--surface-pill)] text-[var(--text-secondary)] cursor-pointer"
+                      title="刷新容器列表"
+                    >
+                      <RefreshCw size={13} className={loadingContainers ? 'animate-spin' : ''} />
+                    </button>
+                  </div>
                 </div>
 
                 {actionError && (
@@ -474,130 +548,426 @@ export function HostsDrawer({ onAdoptContainer }: HostsDrawerProps) {
                   <div className="py-6 text-center text-xs text-[var(--text-muted)]">
                     未发现任何 Docker 容器
                   </div>
-                ) : (
+                ) : showStatsView ? (
                   <div className="space-y-2">
-                    {snap.containers.map((c) => {
-                      const running = c.state === 'running';
-                      const isBusy = busyContainer === c.id;
-                      const readonlyOrProtected = snap.docker_readonly || c.protected;
-                      const pubPorts = (c.ports || [])
-                        .filter((p) => p.public_port && p.public_port > 0)
-                        .map((p) => `${p.public_port}->${p.private_port}`)
-                        .slice(0, 3);
-                      const firstExposedPort =
-                        (c.ports || []).find((p) => p.public_port && p.public_port > 0)
-                          ?.public_port ||
-                        (c.ports || []).find((p) => p.private_port > 0)?.private_port ||
-                        0;
-
-                      return (
+                    {(statsByHost[selectedHost.id] || []).length === 0 ? (
+                      <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                        {loadingStats ? '正在采样运行中容器资源...' : '暂无运行中的容器统计数据'}
+                      </div>
+                    ) : (
+                      (statsByHost[selectedHost.id] || []).map((st) => (
                         <div
-                          key={c.id}
-                          className="p-3 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3"
+                          key={st.id}
+                          className="p-2.5 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] flex items-center justify-between gap-3 text-xs"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  running ? 'bg-emerald-400' : 'bg-slate-400'
-                                }`}
-                              />
-                              <span className="font-medium text-xs truncate">{c.name}</span>
-                              {c.protected && (
-                                <span
-                                  title="受保护容器 (xm.protected=true 或 XM-Hub 自身)"
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px]"
-                                >
-                                  <ShieldCheck size={10} />
-                                  受保护
-                                </span>
-                              )}
-                              {c.adopted_service_id && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
-                                  已纳管
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                              {c.image} · {c.status}
-                              {pubPorts.length > 0 ? ` · 端口 ${pubPorts.join(', ')}` : ''}
+                            <div className="font-medium truncate">{st.name}</div>
+                            <div className="text-[10px] text-[var(--text-secondary)] tabular-nums mt-0.5">
+                              内存 {formatBytes(st.mem_used)} / {formatBytes(st.mem_limit)} ({st.mem_pct.toFixed(1)}%) · 网络 ↓{formatBytes(st.net_rx)} ↑{formatBytes(st.net_tx)}
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-1.5 text-xs">
-                            {running && firstExposedPort > 0 && (
-                              <button
-                                onClick={() => {
-                                  const cleanSlug = c.name
-                                    .toLowerCase()
-                                    .replace(/[^a-z0-9._-]+/g, '-')
-                                    .replace(/^-+|-+$/g, '')
-                                    .slice(0, 32);
-                                  setOpen(false);
-                                  openFrpDrawer('tunnels', {
-                                    name: cleanSlug || 'container',
-                                    type: 'http',
-                                    local_ip: selectedHost.id === 'local' ? '127.0.0.1' : selectedHost.lan_ip || '127.0.0.1',
-                                    local_port: firstExposedPort,
-                                    sync_service_id: c.adopted_service_id,
-                                  });
-                                }}
-                                title={`将端口 ${firstExposedPort} 创建 FRP 穿透`}
-                                className="px-2 py-1 rounded-lg bg-[var(--input-bg)] hover:bg-sky-500/20 text-sky-400 flex items-center gap-1 cursor-pointer"
-                              >
-                                <Network size={12} />
-                                <span>穿透</span>
-                              </button>
-                            )}
-                            {!c.adopted_service_id && (
-                              <button
-                                onClick={() => handleAdopt(c)}
-                                className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-medium cursor-pointer"
-                              >
-                                一键纳管为服务卡片
-                              </button>
-                            )}
-
-                            {!running ? (
-                              <button
-                                disabled={snap.docker_readonly || isBusy}
-                                onClick={() => void handleContainerAction(c, 'start')}
-                                className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 disabled:opacity-40 cursor-pointer"
-                                title="启动容器"
-                              >
-                                <Play size={13} />
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  disabled={readonlyOrProtected || isBusy}
-                                  onClick={() => void handleContainerAction(c, 'restart')}
-                                  className="p-1.5 rounded-lg bg-[var(--input-bg)] hover:bg-sky-500/20 text-[var(--text-secondary)] hover:text-sky-300 disabled:opacity-40 cursor-pointer"
-                                  title="重启容器"
-                                >
-                                  <RotateCw size={13} className={isBusy ? 'animate-spin' : ''} />
-                                </button>
-                                <button
-                                  disabled={readonlyOrProtected || isBusy}
-                                  onClick={() => void handleContainerAction(c, 'stop')}
-                                  className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 disabled:opacity-40 cursor-pointer"
-                                  title="停止容器"
-                                >
-                                  <Square size={13} />
-                                </button>
-                              </>
-                            )}
+                          <div className="text-right shrink-0">
+                            <div className="font-semibold tabular-nums text-sky-400">
+                              CPU {st.cpu_pct.toFixed(1)}%
+                            </div>
                           </div>
                         </div>
-                      );
-                    })}
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {(() => {
+                      const renderContainerCard = (c: ContainerInfo) => {
+                        const running = c.state === 'running';
+                        const isBusy = busyContainer === c.id;
+                        const readonlyOrProtected = snap.docker_readonly || c.protected;
+                        const pubPorts = (c.ports || [])
+                          .filter((p) => p.public_port && p.public_port > 0)
+                          .map((p) => `${p.public_port}->${p.private_port}`)
+                          .slice(0, 3);
+                        const firstExposedPort =
+                          (c.ports || []).find((p) => p.public_port && p.public_port > 0)
+                            ?.public_port ||
+                          (c.ports || []).find((p) => p.private_port > 0)?.private_port ||
+                          0;
+                        const st = (statsByHost[selectedHost.id] || []).find((x) => x.id === c.id);
+
+                        return (
+                          <div
+                            key={c.id}
+                            className="p-3 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    running ? 'bg-emerald-400' : 'bg-slate-400'
+                                  }`}
+                                />
+                                <span className="font-medium text-xs truncate">{c.name}</span>
+                                {st && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] tabular-nums">
+                                    {st.cpu_pct.toFixed(1)}% · {formatBytes(st.mem_used)}
+                                  </span>
+                                )}
+                                {c.protected && (
+                                  <span
+                                    title="受保护容器 (xm.protected=true 或 XM-Hub 自身)"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px]"
+                                  >
+                                    <ShieldCheck size={10} />
+                                    受保护
+                                  </span>
+                                )}
+                                {c.adopted_service_id && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                                    已纳管
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                                {c.image} · {c.status}
+                                {pubPorts.length > 0 ? ` · 端口 ${pubPorts.join(', ')}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <button
+                                onClick={() => {
+                                  setLogsModal({
+                                    cid: c.id,
+                                    name: c.name,
+                                    logs: '',
+                                    tail: 200,
+                                    loading: true,
+                                    query: '',
+                                  });
+                                  void fetchContainerLogs(selectedHost.id, c.id, 200)
+                                    .then((logs) =>
+                                      setLogsModal((prev) =>
+                                        prev && prev.cid === c.id ? { ...prev, logs, loading: false } : prev
+                                      )
+                                    )
+                                    .catch((e) =>
+                                      setLogsModal((prev) =>
+                                        prev && prev.cid === c.id
+                                          ? { ...prev, logs: `读取日志失败: ${(e as Error).message}`, loading: false }
+                                          : prev
+                                      )
+                                    );
+                                }}
+                                title="查看容器最近日志"
+                                className="px-2 py-1 rounded-lg bg-[var(--input-bg)] hover:bg-[var(--surface-pill)] text-[var(--text-secondary)] flex items-center gap-1 cursor-pointer"
+                              >
+                                <FileText size={12} />
+                                <span>日志</span>
+                              </button>
+                              {running && firstExposedPort > 0 && (
+                                <button
+                                  onClick={() => {
+                                    const cleanSlug = c.name
+                                      .toLowerCase()
+                                      .replace(/[^a-z0-9._-]+/g, '-')
+                                      .replace(/^-+|-+$/g, '')
+                                      .slice(0, 32);
+                                    setOpen(false);
+                                    openFrpDrawer('tunnels', {
+                                      name: cleanSlug || 'container',
+                                      type: 'http',
+                                      local_ip: selectedHost.id === 'local' ? '127.0.0.1' : selectedHost.lan_ip || '127.0.0.1',
+                                      local_port: firstExposedPort,
+                                      sync_service_id: c.adopted_service_id,
+                                    });
+                                  }}
+                                  title={`将端口 ${firstExposedPort} 创建 FRP 穿透`}
+                                  className="px-2 py-1 rounded-lg bg-[var(--input-bg)] hover:bg-sky-500/20 text-sky-400 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Network size={12} />
+                                  <span>穿透</span>
+                                </button>
+                              )}
+                              {!c.adopted_service_id && (
+                                <button
+                                  onClick={() => handleAdopt(c)}
+                                  className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-medium cursor-pointer"
+                                >
+                                  一键纳管
+                                </button>
+                              )}
+
+                              {!running ? (
+                                <button
+                                  disabled={snap.docker_readonly || isBusy}
+                                  onClick={() => void handleContainerAction(c, 'start')}
+                                  className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 disabled:opacity-40 cursor-pointer"
+                                  title="启动容器"
+                                >
+                                  <Play size={13} />
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    disabled={readonlyOrProtected || isBusy}
+                                    onClick={() => void handleContainerAction(c, 'restart')}
+                                    className="p-1.5 rounded-lg bg-[var(--input-bg)] hover:bg-sky-500/20 text-[var(--text-secondary)] hover:text-sky-300 disabled:opacity-40 cursor-pointer"
+                                    title="重启容器"
+                                  >
+                                    <RotateCw size={13} className={isBusy ? 'animate-spin' : ''} />
+                                  </button>
+                                  <button
+                                    disabled={readonlyOrProtected || isBusy}
+                                    onClick={() => void handleContainerAction(c, 'stop')}
+                                    className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 disabled:opacity-40 cursor-pointer"
+                                    title="停止容器"
+                                  >
+                                    <Square size={13} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      };
+
+                      if (!groupByCompose) {
+                        return snap.containers.map(renderContainerCard);
+                      }
+
+                      const groups = new Map<string, ContainerInfo[]>();
+                      for (const c of snap.containers) {
+                        const proj = c.labels?.['com.docker.compose.project'] || '独立容器';
+                        const list = groups.get(proj) || [];
+                        list.push(c);
+                        groups.set(proj, list);
+                      }
+                      return Array.from(groups.entries()).map(([proj, list]) => (
+                        <div key={proj} className="space-y-1.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] px-1">
+                            <Layers size={11} className="text-sky-400" />
+                            <span>{proj}</span>
+                            <span className="text-[10px] opacity-60">({list.length})</span>
+                          </div>
+                          <div className="space-y-2">{list.map(renderContainerCard)}</div>
+                        </div>
+                      ));
+                    })()}
                   </div>
                 )}
               </div>
             )}
+
+            {/* Wake-on-LAN Devices */}
+            <div className="glass-panel p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Power size={15} className="text-emerald-400" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Wake-on-LAN 远程唤醒 ({wolDevices.length})
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setWolFormOpen(!wolFormOpen)}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus size={12} />
+                  <span>添加设备</span>
+                </button>
+              </div>
+
+              {wolFormOpen && (
+                <div className="p-3 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <input
+                    placeholder="设备名称 (如 台式机)"
+                    value={wolName}
+                    onChange={(e) => setWolName(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)]"
+                  />
+                  <input
+                    placeholder="MAC 地址 (AA:BB:CC:DD:EE:FF)"
+                    value={wolMac}
+                    onChange={(e) => setWolMac(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)] font-mono"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      placeholder="广播 IP (默认 255.255.255.255)"
+                      value={wolBroadcast}
+                      onChange={(e) => setWolBroadcast(e.target.value)}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)] font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!wolName.trim() || !wolMac.trim()) return;
+                        void api
+                          .createWOLDevice({
+                            name: wolName.trim(),
+                            mac_addr: wolMac.trim(),
+                            broadcast_ip: wolBroadcast.trim() || '255.255.255.255',
+                          })
+                          .then((created) => {
+                            setWolDevices((prev) => [...prev, created]);
+                            setWolName('');
+                            setWolMac('');
+                            setWolFormOpen(false);
+                          })
+                          .catch((e) => setActionError((e as Error).message));
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-medium cursor-pointer shrink-0"
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {wolDevices.length === 0 ? (
+                <div className="py-3 text-center text-xs text-[var(--text-muted)]">
+                  暂未添加局域网唤醒设备
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {wolDevices.map((dev) => (
+                    <div
+                      key={dev.id}
+                      className="p-2.5 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{dev.name}</div>
+                        <div className="text-[10px] text-[var(--text-secondary)] font-mono truncate">
+                          {dev.mac_addr} · {dev.broadcast_ip}:{dev.port}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          disabled={wakingId === dev.id}
+                          onClick={() => {
+                            setWakingId(dev.id);
+                            void api
+                              .wakeWOLDevice(dev.id)
+                              .then(() => window.alert(`已向 ${dev.name} (${dev.mac_addr}) 发送 WOL 唤醒包`))
+                              .catch((e) => setActionError((e as Error).message))
+                              .finally(() => setWakingId(''));
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Power size={11} />
+                          <span>{wakingId === dev.id ? '发送中' : '唤醒'}</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            void api
+                              .deleteWOLDevice(dev.id)
+                              .then(() => setWolDevices((prev) => prev.filter((x) => x.id !== dev.id)))
+                              .catch((e) => setActionError((e as Error).message));
+                          }}
+                          className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                          title="删除设备"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         ) : null}
       </div>
+
+      {/* Container Logs Modal */}
+      {logsModal && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
+          <div className="glass-surface w-full max-w-4xl h-[80vh] rounded-2xl p-4 shadow-2xl flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <FileText size={16} className="text-sky-400" />
+                <span className="text-sm font-semibold">容器日志 · {logsModal.name}</span>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <div className="relative">
+                  <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    value={logsModal.query}
+                    onChange={(e) => setLogsModal({ ...logsModal, query: e.target.value })}
+                    placeholder="过滤关键词..."
+                    className="pl-7 pr-2.5 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)]"
+                  />
+                </div>
+                <select
+                  value={logsModal.tail}
+                  onChange={(e) => {
+                    const tail = Number(e.target.value) || 200;
+                    const cid = logsModal.cid;
+                    setLogsModal({ ...logsModal, tail, loading: true });
+                    if (selectedHost) {
+                      void fetchContainerLogs(selectedHost.id, cid, tail)
+                        .then((logs) =>
+                          setLogsModal((prev) =>
+                            prev && prev.cid === cid ? { ...prev, logs, loading: false } : prev
+                          )
+                        )
+                        .catch((err) =>
+                          setLogsModal((prev) =>
+                            prev && prev.cid === cid
+                              ? { ...prev, logs: `读取失败: ${(err as Error).message}`, loading: false }
+                              : prev
+                          )
+                        );
+                    }
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)]"
+                >
+                  <option value={100}>100 行</option>
+                  <option value={200}>200 行</option>
+                  <option value={500}>500 行</option>
+                  <option value={1000}>1000 行</option>
+                </select>
+                <button
+                  onClick={() => void navigator.clipboard.writeText(logsModal.logs)}
+                  className="p-1.5 rounded-lg bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] cursor-pointer"
+                  title="复制日志"
+                >
+                  <Copy size={13} />
+                </button>
+                <button
+                  onClick={() => {
+                    const blob = new Blob([logsModal.logs], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${logsModal.name}.log`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="p-1.5 rounded-lg bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] cursor-pointer"
+                  title="下载 .log"
+                >
+                  <Download size={13} />
+                </button>
+                <button
+                  onClick={() => setLogsModal(null)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--surface-pill)] cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <pre className="flex-1 overflow-auto rounded-xl bg-slate-950/90 border border-white/10 p-3 font-mono text-[11px] leading-relaxed text-slate-200 whitespace-pre-wrap break-all">
+              {logsModal.loading
+                ? '正在拉取容器日志...'
+                : (logsModal.query
+                    ? logsModal.logs
+                        .split('\n')
+                        .filter((line) => line.toLowerCase().includes(logsModal.query.toLowerCase()))
+                        .join('\n')
+                    : logsModal.logs) || '(暂无日志输出)'}
+            </pre>
+          </div>
+        </div>
+      )}
 
       {/* Add Host / Install Token Modal */}
       {addOpen && (

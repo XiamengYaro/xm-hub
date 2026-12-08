@@ -3,12 +3,14 @@ package docker
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -311,4 +313,225 @@ func parseXMLabels(labels map[string]string) *protocol.XMDockerMeta {
 	meta.URLExternal = labels["xm.url.external"]
 	meta.Protected = strings.EqualFold(labels["xm.protected"], "true")
 	return meta
+}
+
+// Logs fetches recent container logs (stdout+stderr with timestamps) and strips Docker multiplex framing if present.
+func (c *Client) Logs(ctx context.Context, containerID string, tail int) (string, error) {
+	if tail <= 0 {
+		tail = 200
+	}
+	if tail > 1000 {
+		tail = 1000
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("%s/containers/%s/logs?stdout=1&stderr=1&timestamps=1&tail=%d",
+		c.baseURL, url.PathEscape(containerID), tail)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("docker logs failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return decodeDockerLogStream(raw), nil
+}
+
+func decodeDockerLogStream(raw []byte) string {
+	if len(raw) < 8 {
+		return string(raw)
+	}
+	// Check if raw starts with Docker 8-byte multiplex header: [1|2|3, 0, 0, 0, uint32_be_len]
+	isMultiplex := func(b []byte) (int, bool) {
+		if len(b) < 8 {
+			return 0, false
+		}
+		if (b[0] == 1 || b[0] == 2 || b[0] == 3) && b[1] == 0 && b[2] == 0 && b[3] == 0 {
+			sz := int(binary.BigEndian.Uint32(b[4:8]))
+			if sz >= 0 && 8+sz <= len(b) {
+				return sz, true
+			}
+		}
+		return 0, false
+	}
+
+	if _, ok := isMultiplex(raw); !ok {
+		return string(raw)
+	}
+
+	var out strings.Builder
+	pos := 0
+	for pos < len(raw) {
+		sz, ok := isMultiplex(raw[pos:])
+		if !ok {
+			out.Write(raw[pos:])
+			break
+		}
+		out.Write(raw[pos+8 : pos+8+sz])
+		pos += 8 + sz
+	}
+	return out.String()
+}
+
+type rawDockerStats struct {
+	CPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+		OnlineCPUs     uint32 `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	PreCPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+	} `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64            `json:"usage"`
+		Limit uint64            `json:"limit"`
+		Stats map[string]uint64 `json:"stats"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		RxBytes uint64 `json:"rx_bytes"`
+		TxBytes uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+}
+
+// Stats collects CPU, memory, and network snapshots for all running containers concurrently.
+func (c *Client) Stats(ctx context.Context) ([]protocol.ContainerStat, error) {
+	containers, err := c.ListContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var running []protocol.ContainerInfo
+	for _, ct := range containers {
+		if ct.State == "running" {
+			running = append(running, ct)
+		}
+	}
+	if len(running) == 0 {
+		return []protocol.ContainerStat{}, nil
+	}
+
+	workers := 8
+	if len(running) < workers {
+		workers = len(running)
+	}
+	jobs := make(chan protocol.ContainerInfo, len(running))
+	var mu sync.Mutex
+	var out []protocol.ContainerStat
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ct := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				st, stErr := c.singleContainerStat(ctx, ct)
+				if stErr == nil {
+					mu.Lock()
+					out = append(out, st)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, ct := range running {
+		jobs <- ct
+	}
+	close(jobs)
+	wg.Wait()
+
+	if out == nil {
+		out = []protocol.ContainerStat{}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CPUPct != out[j].CPUPct {
+			return out[i].CPUPct > out[j].CPUPct
+		}
+		return out[i].MemPct > out[j].MemPct
+	})
+	return out, nil
+}
+
+func (c *Client) singleContainerStat(ctx context.Context, ct protocol.ContainerInfo) (protocol.ContainerStat, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("%s/containers/%s/stats?stream=false", c.baseURL, url.PathEscape(ct.ID))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return protocol.ContainerStat{}, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return protocol.ContainerStat{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return protocol.ContainerStat{}, fmt.Errorf("stats status %d", resp.StatusCode)
+	}
+
+	var raw rawDockerStats
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return protocol.ContainerStat{}, err
+	}
+
+	var cpuPct float64
+	cpuDelta := float64(raw.CPUStats.CPUUsage.TotalUsage - raw.PreCPUStats.CPUUsage.TotalUsage)
+	sysDelta := float64(raw.CPUStats.SystemCPUUsage - raw.PreCPUStats.SystemCPUUsage)
+	if sysDelta > 0 && cpuDelta > 0 {
+		cpus := float64(raw.CPUStats.OnlineCPUs)
+		if cpus == 0 {
+			cpus = 1
+		}
+		cpuPct = (cpuDelta / sysDelta) * cpus * 100.0
+	}
+
+	cache := raw.MemoryStats.Stats["inactive_file"]
+	if cache == 0 {
+		cache = raw.MemoryStats.Stats["cache"]
+	}
+	memUsed := raw.MemoryStats.Usage
+	if memUsed > cache {
+		memUsed -= cache
+	} else {
+		memUsed = 0
+	}
+	var memPct float64
+	if raw.MemoryStats.Limit > 0 {
+		memPct = float64(memUsed) * 100.0 / float64(raw.MemoryStats.Limit)
+	}
+
+	var rx, tx uint64
+	for _, n := range raw.Networks {
+		rx += n.RxBytes
+		tx += n.TxBytes
+	}
+
+	return protocol.ContainerStat{
+		ID:       ct.ID,
+		Name:     ct.Name,
+		CPUPct:   cpuPct,
+		MemUsed:  memUsed,
+		MemLimit: raw.MemoryStats.Limit,
+		MemPct:   memPct,
+		NetRx:    rx,
+		NetTx:    tx,
+	}, nil
 }

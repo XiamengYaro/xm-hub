@@ -1,8 +1,12 @@
 import type {
+  AlertConfig,
+  AlertConfigUpdate,
+  AlertEvent,
   AppearanceSettings,
   AssetItem,
   BootstrapState,
   CityOption,
+  ContainerStat,
   CreateHostResponse,
   DashboardPayload,
   DockerSnapshot,
@@ -15,11 +19,15 @@ import type {
   FrpTestResult,
   FrpTraffic,
   Group,
+  GuestDashboardResponse,
+  GuestModeSettings,
   Host,
   HostMetricSample,
   IconLibraryItem,
   Service,
+  ServiceUptimeResponse,
   WeatherData,
+  WOLDevice,
   Workspace,
 } from '../types/api';
 
@@ -185,4 +193,36 @@ export const api = {
     request<FrpRestoreResult>(`/api/frp/snapshots/${encodeURIComponent(filename)}/restore`, {
       method: 'POST',
     }),
+
+  serviceUptime: (id: string) =>
+    request<ServiceUptimeResponse>(`/api/services/${encodeURIComponent(id)}/uptime`),
+
+  containerLogs: (hostId: string, cid: string, tail = 200) =>
+    request<{ container_id: string; logs: string; error?: string }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/containers/${encodeURIComponent(cid)}/logs?tail=${tail}`
+    ),
+  containerStats: (hostId: string) =>
+    request<{ stats: ContainerStat[]; error?: string }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/containers/stats`
+    ),
+
+  getAlertConfig: () => request<AlertConfig>('/api/alerts/config'),
+  saveAlertConfig: (payload: AlertConfigUpdate) =>
+    request<AlertConfig>('/api/alerts/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  testAlert: () => request<{ ok: boolean; error?: string }>('/api/alerts/test', { method: 'POST' }),
+  listAlertEvents: (limit = 50) =>
+    request<AlertEvent[]>(`/api/alerts/events?limit=${limit}`),
+
+  listWOLDevices: () => request<WOLDevice[]>('/api/wol/devices'),
+  createWOLDevice: (payload: { name: string; mac_addr: string; broadcast_ip?: string; port?: number; host_id?: string | null }) =>
+    request<WOLDevice>('/api/wol/devices', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteWOLDevice: (id: string) =>
+    request<{ ok: boolean }>(`/api/wol/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  wakeWOLDevice: (id: string) =>
+    request<{ ok: boolean; device: WOLDevice }>(`/api/wol/devices/${encodeURIComponent(id)}/wake`, { method: 'POST' }),
+
+  getGuestSettings: () => request<GuestModeSettings>('/api/settings/guest'),
+  saveGuestSettings: (payload: GuestModeSettings) =>
+    request<GuestModeSettings>('/api/settings/guest', { method: 'PUT', body: JSON.stringify(payload) }),
+  guestDashboard: () => request<GuestDashboardResponse>('/api/guest/dashboard'),
 };

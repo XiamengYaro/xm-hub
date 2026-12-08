@@ -352,7 +352,71 @@ func scrubSessions(ctx context.Context, dbPath string) error {
 			return err
 		}
 	}
+	var rawAlert string
+	if err := tmpDB.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = 'alert_config'`).Scan(&rawAlert); err == nil {
+		scrubbed := sanitizeAlertConfigJSON([]byte(rawAlert))
+		if _, err := tmpDB.ExecContext(ctx, `UPDATE settings SET value_json = ? WHERE key = 'alert_config'`, string(scrubbed)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func sanitizeAlertConfigJSON(raw []byte) json.RawMessage {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return raw
+	}
+	if channels, ok := root["channels"].(map[string]any); ok {
+		for _, chName := range []string{"feishu", "wecom", "bark", "telegram", "webhook"} {
+			if ch, ok := channels[chName].(map[string]any); ok {
+				for _, secKey := range []string{"webhook_url", "secret", "server_url", "bot_token", "url"} {
+					if _, has := ch[secKey]; has {
+						ch[secKey] = ""
+					}
+				}
+			}
+		}
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(b)
+}
+
+func mergeExistingAlertSecrets(ctx context.Context, tx *sql.Tx, incoming json.RawMessage) json.RawMessage {
+	var existingRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = 'alert_config'`).Scan(&existingRaw); err != nil {
+		return incoming
+	}
+	var existingRoot, nextRoot map[string]any
+	if json.Unmarshal([]byte(existingRaw), &existingRoot) != nil || json.Unmarshal(incoming, &nextRoot) != nil {
+		return incoming
+	}
+	nextCh, okN := nextRoot["channels"].(map[string]any)
+	exCh, okE := existingRoot["channels"].(map[string]any)
+	if okN && okE {
+		for _, chName := range []string{"feishu", "wecom", "bark", "telegram", "webhook"} {
+			nc, ok1 := nextCh[chName].(map[string]any)
+			ec, ok2 := exCh[chName].(map[string]any)
+			if !ok1 || !ok2 {
+				continue
+			}
+			for _, secKey := range []string{"webhook_url", "secret", "server_url", "bot_token", "url"} {
+				nv, _ := nc[secKey].(string)
+				ev, _ := ec[secKey].(string)
+				if nv == "" && ev != "" {
+					nc[secKey] = ev
+				}
+			}
+		}
+	}
+	b, err := json.Marshal(nextRoot)
+	if err != nil {
+		return incoming
+	}
+	return json.RawMessage(b)
 }
 
 func sanitizeFRPConfigJSON(raw []byte) json.RawMessage {
@@ -417,6 +481,8 @@ func readAllSettings(ctx context.Context, sqlDB *sql.DB) (map[string]json.RawMes
 		}
 		if k == "frp_config" {
 			out[k] = sanitizeFRPConfigJSON([]byte(v))
+		} else if k == "alert_config" {
+			out[k] = sanitizeAlertConfigJSON([]byte(v))
 		} else {
 			out[k] = json.RawMessage(v)
 		}
@@ -583,20 +649,20 @@ func applySnapshotTx(
 				id, group_id, host_id, container_name, name, description,
 				internal_url, external_url, card_size, widget_type, widget_config_json,
 				icon_type, icon_value, icon_style_json, probe_type, probe_target,
-				tags_json, sort_order
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				tags_json, is_public, sort_order
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				group_id = excluded.group_id, host_id = excluded.host_id, container_name = excluded.container_name,
 				name = excluded.name, description = excluded.description, internal_url = excluded.internal_url,
 				external_url = excluded.external_url, card_size = excluded.card_size, widget_type = excluded.widget_type,
 				widget_config_json = excluded.widget_config_json, icon_type = excluded.icon_type, icon_value = excluded.icon_value,
 				icon_style_json = excluded.icon_style_json, probe_type = excluded.probe_type, probe_target = excluded.probe_target,
-				tags_json = excluded.tags_json, sort_order = excluded.sort_order, updated_at = CURRENT_TIMESTAMP
+				tags_json = excluded.tags_json, is_public = excluded.is_public, sort_order = excluded.sort_order, updated_at = CURRENT_TIMESTAMP
 		`,
 			svc.ID, svc.GroupID, hostID, svc.ContainerName, svc.Name, svc.Description,
 			svc.InternalURL, svc.ExternalURL, svc.CardSize, svc.WidgetType, widgetCfg,
 			svc.IconType, svc.IconValue, string(iconStyleBytes), svc.ProbeType, svc.ProbeTarget,
-			string(tagsBytes), svc.SortOrder,
+			string(tagsBytes), boolInt(svc.IsPublic), svc.SortOrder,
 		)
 		if err != nil {
 			return RestoreSummary{}, err
@@ -619,6 +685,8 @@ func applySnapshotTx(
 		val := v
 		if k == "frp_config" {
 			val = mergeExistingFRPPasswords(ctx, tx, val)
+		} else if k == "alert_config" {
+			val = mergeExistingAlertSecrets(ctx, tx, val)
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)

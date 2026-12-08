@@ -92,4 +92,19 @@ func TestHTTPAndTCPProbes(t *testing.T) {
 	if !res.Up {
 		t.Fatalf("expected TCP probe up, got %+v", res)
 	}
+
+	// HTTPS TLS cert expiry extraction
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+
+	tlsRes := prober.CheckService(ctx, model.Service{
+		ID:          "svc-tls",
+		ProbeType:   "http",
+		ProbeTarget: tlsSrv.URL,
+	})
+	if !tlsRes.Up || tlsRes.CertDaysLeft == nil {
+		t.Fatalf("expected HTTPS cert_days_left to be populated, got %+v", tlsRes)
+	}
 }

@@ -43,12 +43,15 @@ type Hub struct {
 	clients        map[*wsClient]struct{}
 	agents         map[string]*agentConn
 	localExecutors map[string]func(ctx context.Context, cmd protocol.CommandExec) protocol.CommandResult
+	localDocker    map[string]agent.LocalDockerCaller
 
 	liveMetrics    map[string]protocol.HostMetrics
 	liveContainers map[string]protocol.DockerSnapshot
 	liveProbes     map[string]protocol.ProbeResult
 	pendingCmds    map[string]chan protocol.CommandResult
 	pendingHTTP    map[string]chan protocol.LocalHTTPResp
+	pendingLogs    map[string]chan protocol.DockerLogsResp
+	pendingStats   map[string]chan protocol.DockerStatsResp
 }
 
 func NewHub(store *db.Store) *Hub {
@@ -57,11 +60,14 @@ func NewHub(store *db.Store) *Hub {
 		clients:        make(map[*wsClient]struct{}),
 		agents:         make(map[string]*agentConn),
 		localExecutors: make(map[string]func(ctx context.Context, cmd protocol.CommandExec) protocol.CommandResult),
+		localDocker:    make(map[string]agent.LocalDockerCaller),
 		liveMetrics:    make(map[string]protocol.HostMetrics),
 		liveContainers: make(map[string]protocol.DockerSnapshot),
 		liveProbes:     make(map[string]protocol.ProbeResult),
 		pendingCmds:    make(map[string]chan protocol.CommandResult),
 		pendingHTTP:    make(map[string]chan protocol.LocalHTTPResp),
+		pendingLogs:    make(map[string]chan protocol.DockerLogsResp),
+		pendingStats:   make(map[string]chan protocol.DockerStatsResp),
 	}
 }
 
@@ -207,6 +213,12 @@ func (h *Hub) Broadcast(msgType string, payload any) {
 func (h *Hub) RegisterLocalExecutor(hostID string, exec func(ctx context.Context, cmd protocol.CommandExec) protocol.CommandResult) {
 	h.mu.Lock()
 	h.localExecutors[hostID] = exec
+	h.mu.Unlock()
+}
+
+func (h *Hub) RegisterLocalDocker(hostID string, caller agent.LocalDockerCaller) {
+	h.mu.Lock()
+	h.localDocker[hostID] = caller
 	h.mu.Unlock()
 }
 
@@ -383,6 +395,143 @@ func (h *Hub) ExecuteDockerCommand(ctx context.Context, hostID, containerID, act
 		return res, nil
 	case <-waitCtx.Done():
 		return protocol.CommandResult{}, errors.New("timed out waiting for agent response")
+	}
+}
+
+func (h *Hub) HandleDockerLogsResp(reqID string, res protocol.DockerLogsResp) {
+	if reqID == "" {
+		return
+	}
+	h.mu.Lock()
+	ch, ok := h.pendingLogs[reqID]
+	if ok {
+		delete(h.pendingLogs, reqID)
+	}
+	h.mu.Unlock()
+	if ok {
+		ch <- res
+		close(ch)
+	}
+}
+
+// ExecuteDockerLogs fetches recent logs for a container on the local host or an online remote Agent.
+func (h *Hub) ExecuteDockerLogs(ctx context.Context, hostID, containerID string, tail int) (protocol.DockerLogsResp, error) {
+	h.mu.RLock()
+	caller, isLocal := h.localDocker[hostID]
+	ac := h.agents[hostID]
+	h.mu.RUnlock()
+
+	if isLocal && caller != nil {
+		logs, err := caller.Logs(ctx, containerID, tail)
+		resp := protocol.DockerLogsResp{ContainerID: containerID, Logs: logs}
+		if err != nil {
+			resp.Error = err.Error()
+		}
+		return resp, err
+	}
+	if ac == nil {
+		return protocol.DockerLogsResp{}, errors.New("host agent is offline")
+	}
+
+	reqID := uuid.NewString()
+	ch := make(chan protocol.DockerLogsResp, 1)
+	h.mu.Lock()
+	h.pendingLogs[reqID] = ch
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pendingLogs, reqID)
+		h.mu.Unlock()
+	}()
+
+	msg, err := protocol.NewMessage(protocol.MsgDockerLogsReq, reqID, time.Now().Unix(), protocol.DockerLogsReq{
+		ContainerID: containerID,
+		Tail:        tail,
+	})
+	if err != nil {
+		return protocol.DockerLogsResp{}, err
+	}
+	if err := ac.writeJSON(msg); err != nil {
+		return protocol.DockerLogsResp{}, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case res := <-ch:
+		if res.Error != "" {
+			return res, errors.New(res.Error)
+		}
+		return res, nil
+	case <-waitCtx.Done():
+		return protocol.DockerLogsResp{}, errors.New("timed out waiting for container logs")
+	}
+}
+
+func (h *Hub) HandleDockerStatsResp(reqID string, res protocol.DockerStatsResp) {
+	if reqID == "" {
+		return
+	}
+	h.mu.Lock()
+	ch, ok := h.pendingStats[reqID]
+	if ok {
+		delete(h.pendingStats, reqID)
+	}
+	h.mu.Unlock()
+	if ok {
+		ch <- res
+		close(ch)
+	}
+}
+
+// ExecuteDockerStats fetches live CPU/mem/network stats for running containers on a host.
+func (h *Hub) ExecuteDockerStats(ctx context.Context, hostID string) (protocol.DockerStatsResp, error) {
+	h.mu.RLock()
+	caller, isLocal := h.localDocker[hostID]
+	ac := h.agents[hostID]
+	h.mu.RUnlock()
+
+	if isLocal && caller != nil {
+		stats, err := caller.Stats(ctx)
+		resp := protocol.DockerStatsResp{Stats: stats}
+		if err != nil {
+			resp.Error = err.Error()
+		}
+		return resp, err
+	}
+	if ac == nil {
+		return protocol.DockerStatsResp{}, errors.New("host agent is offline")
+	}
+
+	reqID := uuid.NewString()
+	ch := make(chan protocol.DockerStatsResp, 1)
+	h.mu.Lock()
+	h.pendingStats[reqID] = ch
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pendingStats, reqID)
+		h.mu.Unlock()
+	}()
+
+	msg, err := protocol.NewMessage(protocol.MsgDockerStatsReq, reqID, time.Now().Unix(), struct{}{})
+	if err != nil {
+		return protocol.DockerStatsResp{}, err
+	}
+	if err := ac.writeJSON(msg); err != nil {
+		return protocol.DockerStatsResp{}, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case res := <-ch:
+		if res.Error != "" {
+			return res, errors.New(res.Error)
+		}
+		return res, nil
+	case <-waitCtx.Done():
+		return protocol.DockerStatsResp{}, errors.New("timed out waiting for container stats")
 	}
 }
 
@@ -597,6 +746,16 @@ func (h *Hub) ServeAgentWS(ctx context.Context, hostID string, conn *websocket.C
 			var res protocol.LocalHTTPResp
 			if err := json.Unmarshal(msg.Payload, &res); err == nil {
 				h.HandleLocalHTTPResp(msg.ReqID, res)
+			}
+		case protocol.MsgDockerLogsResp:
+			var res protocol.DockerLogsResp
+			if err := json.Unmarshal(msg.Payload, &res); err == nil {
+				h.HandleDockerLogsResp(msg.ReqID, res)
+			}
+		case protocol.MsgDockerStatsResp:
+			var res protocol.DockerStatsResp
+			if err := json.Unmarshal(msg.Payload, &res); err == nil {
+				h.HandleDockerStatsResp(msg.ReqID, res)
 			}
 		case protocol.MsgPing:
 			if ac != nil {

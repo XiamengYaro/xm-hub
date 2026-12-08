@@ -957,6 +957,8 @@ export function AppearanceDrawer() {
 
           {tab === 'advanced' && (
             <>
+              <GuestModeSection />
+
               <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-amber-200 text-[11px]">
                 安全提示：若自定义 CSS 误遮挡或锁死界面，访问 <code>/?safe=1</code> 即可跳过全部自定义样式并一键恢复。
               </div>
@@ -1191,6 +1193,71 @@ function SliderRow({
         className="w-full"
         style={{ accentColor: 'var(--accent)' }}
       />
+    </div>
+  );
+}
+
+function GuestModeSection() {
+  const [enabled, setEnabled] = useState(false);
+  const [title, setTitle] = useState('XM-Hub');
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  useEffect(() => {
+    void api
+      .getGuestSettings()
+      .then((g) => {
+        setEnabled(Boolean(g.enabled));
+        setTitle(g.title || 'XM-Hub');
+      })
+      .catch(() => {});
+  }, []);
+
+  const save = async () => {
+    setSaving(true);
+    setSavedMsg('');
+    try {
+      await api.saveGuestSettings({ enabled, title: title.trim() || 'XM-Hub' });
+      setSavedMsg('已保存访客模式配置');
+      setTimeout(() => setSavedMsg(''), 2500);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="p-3.5 rounded-xl bg-[var(--surface-pill)] border border-[var(--card-border)] space-y-2.5 text-xs">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="font-medium">访客只读模式 (Guest Mode)</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">
+            开启后未登录访客可查看标记为“公开”的外网服务入口
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => setEnabled(e.target.checked)}
+          className="h-4 w-4 accent-[var(--accent)]"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="访客页面标题 (如 XM-Hub)"
+          className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--input-bg)] border border-[var(--card-border)]"
+        />
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving}
+          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white font-medium cursor-pointer"
+        >
+          {saving ? '保存中' : '保存'}
+        </button>
+      </div>
+      {savedMsg && <div className="text-[11px] text-emerald-400">{savedMsg}</div>}
     </div>
   );
 }

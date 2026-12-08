@@ -258,6 +258,31 @@ func (r *Runner) connectAndServe(ctx context.Context, wsURL string) error {
 				res := ExecuteLocalHTTP(connCtx, req)
 				_ = sendMsg(protocol.MsgLocalHTTPResp, reqID, res)
 			}(msg.ReqID, httpReq)
+		case protocol.MsgDockerLogsReq:
+			var logsReq protocol.DockerLogsReq
+			if err := json.Unmarshal(msg.Payload, &logsReq); err != nil {
+				_ = sendMsg(protocol.MsgDockerLogsResp, msg.ReqID, protocol.DockerLogsResp{
+					Error: "invalid docker_logs payload",
+				})
+				continue
+			}
+			go func(reqID string, req protocol.DockerLogsReq) {
+				logs, err := r.docker.Logs(connCtx, req.ContainerID, req.Tail)
+				resp := protocol.DockerLogsResp{ContainerID: req.ContainerID, Logs: logs}
+				if err != nil {
+					resp.Error = err.Error()
+				}
+				_ = sendMsg(protocol.MsgDockerLogsResp, reqID, resp)
+			}(msg.ReqID, logsReq)
+		case protocol.MsgDockerStatsReq:
+			go func(reqID string) {
+				stats, err := r.docker.Stats(connCtx)
+				resp := protocol.DockerStatsResp{Stats: stats}
+				if err != nil {
+					resp.Error = err.Error()
+				}
+				_ = sendMsg(protocol.MsgDockerStatsResp, reqID, resp)
+			}(msg.ReqID)
 		}
 	}
 }

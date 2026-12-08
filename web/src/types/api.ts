@@ -1,7 +1,7 @@
 export type AuthMode = 'local' | 'none';
 export type NetworkMode = 'auto' | 'internal' | 'external';
 export type CardSize = '1x1' | '2x1' | '2x2';
-export type WidgetType = 'service' | 'host_stats' | 'clock_weather';
+export type WidgetType = 'service' | 'host_stats' | 'clock_weather' | 'frp_stats' | 'notes';
 export type IconType = 'lucide' | 'text' | 'upload' | 'favicon' | 'library';
 export type ProbeType = 'none' | 'http' | 'tcp';
 
@@ -87,6 +87,8 @@ export interface BootstrapState {
   authenticated: boolean;
   version: string;
   appearance: AppearanceSettings;
+  guest_enabled?: boolean;
+  guest_title?: string;
   safe_mode_hint: string;
 }
 
@@ -223,6 +225,7 @@ export interface Service {
   icon_style: IconStyle;
   probe_type: ProbeType;
   probe_target: string;
+  is_public?: boolean;
   tags: string[];
   sort_order: number;
   created_at: string;
@@ -234,6 +237,7 @@ export interface ProbeResult {
   up: boolean;
   latency_ms: number;
   status_code?: number;
+  cert_days_left?: number | null;
   checked_at: number;
   error?: string;
 }
@@ -432,4 +436,127 @@ export interface FrpTunnelDraft {
   domain?: string;
   bandwidth_limit?: string;
   sync_service_id?: string;
+}
+
+export interface ServiceUptimeBucket {
+  ts_unix: number;
+  status: 'up' | 'down' | 'partial' | 'unknown';
+  up_count: number;
+  total_count: number;
+  avg_latency_ms: number;
+}
+
+export interface ServiceUptimeResponse {
+  service_id: string;
+  uptime_pct: number;
+  sample_count: number;
+  cert_days_left?: number | null;
+  buckets: ServiceUptimeBucket[];
+}
+
+export interface AlertConfig {
+  enabled: boolean;
+  cooldown_minutes: number;
+  cpu_threshold: number;
+  mem_threshold: number;
+  disk_threshold: number;
+  cert_warn_days: number;
+  notify_service_down: boolean;
+  notify_host_offline: boolean;
+  notify_frp_offline: boolean;
+  notify_recovery: boolean;
+  feishu_enabled: boolean;
+  feishu_webhook_masked?: string;
+  has_feishu_webhook?: boolean;
+  has_feishu_secret?: boolean;
+  wecom_enabled: boolean;
+  wecom_webhook_masked?: string;
+  has_wecom_webhook?: boolean;
+  bark_enabled: boolean;
+  bark_url_masked?: string;
+  has_bark_url?: boolean;
+  telegram_enabled: boolean;
+  telegram_chat_id?: string;
+  has_telegram_token?: boolean;
+  webhook_enabled: boolean;
+  webhook_url_masked?: string;
+  has_webhook_url?: boolean;
+}
+
+export interface AlertConfigUpdate {
+  enabled: boolean;
+  cooldown_minutes: number;
+  cpu_threshold: number;
+  mem_threshold: number;
+  disk_threshold: number;
+  cert_warn_days: number;
+  notify_service_down: boolean;
+  notify_host_offline: boolean;
+  notify_frp_offline: boolean;
+  notify_recovery: boolean;
+  feishu_enabled: boolean;
+  feishu_webhook?: string;
+  feishu_secret?: string;
+  clear_feishu_webhook?: boolean;
+  clear_feishu_secret?: boolean;
+  wecom_enabled: boolean;
+  wecom_webhook?: string;
+  clear_wecom_webhook?: boolean;
+  bark_enabled: boolean;
+  bark_url?: string;
+  clear_bark_url?: boolean;
+  telegram_enabled: boolean;
+  telegram_bot_token?: string;
+  telegram_chat_id?: string;
+  clear_telegram_token?: boolean;
+  webhook_enabled: boolean;
+  webhook_url?: string;
+  clear_webhook_url?: boolean;
+}
+
+export interface AlertEvent {
+  id: number;
+  rule_key: string;
+  level: 'info' | 'warn' | 'critical';
+  source: string;
+  title: string;
+  message: string;
+  sent_channels: string[];
+  created_at: string;
+}
+
+export interface ContainerStat {
+  id: string;
+  name: string;
+  cpu_pct: number;
+  mem_used: number;
+  mem_limit: number;
+  mem_pct: number;
+  net_rx: number;
+  net_tx: number;
+}
+
+export interface WOLDevice {
+  id: string;
+  name: string;
+  mac_addr: string;
+  broadcast_ip: string;
+  port: number;
+  host_id?: string | null;
+  created_at: string;
+}
+
+export interface GuestModeSettings {
+  enabled: boolean;
+  title: string;
+}
+
+export interface GuestDashboardResponse {
+  guest: boolean;
+  guest_title: string;
+  workspaces: Workspace[];
+  groups: Group[];
+  services: Service[];
+  probes: Record<string, ProbeResult>;
+  appearance: AppearanceSettings;
 }

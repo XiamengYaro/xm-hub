@@ -20,9 +20,10 @@ import { ServiceCard } from '../services/ServiceCard';
 interface BentoBoardProps {
   onAddService: (groupId: string) => void;
   onEditService: (service: Service) => void;
+  readOnly?: boolean;
 }
 
-export function BentoBoard({ onAddService, onEditService }: BentoBoardProps) {
+export function BentoBoard({ onAddService, onEditService, readOnly = false }: BentoBoardProps) {
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const editMode = useAppStore((s) => s.editMode);
 
@@ -152,11 +153,12 @@ export function BentoBoard({ onAddService, onEditService }: BentoBoardProps) {
             .sort((a, b) => a.sort_order - b.sort_order);
 
           return (
-            <GroupSection
+              <GroupSection
               key={group.id}
               group={group}
               services={groupServices}
-              editMode={editMode}
+              editMode={readOnly ? false : editMode}
+              readOnly={readOnly}
               onToggleCollapse={() =>
                 void updateGroup(group.id, group.name, !group.collapsed, group.sort_order)
               }
@@ -187,7 +189,8 @@ export function BentoBoard({ onAddService, onEditService }: BentoBoardProps) {
       </DndContext>
 
       {/* Add Group Trigger */}
-      <div className="pt-2">
+      {!readOnly && (
+        <div className="pt-2">
         {addingGroup ? (
           <div className="inline-flex items-center gap-2 glass-panel px-3 py-2">
             <input
@@ -224,6 +227,7 @@ export function BentoBoard({ onAddService, onEditService }: BentoBoardProps) {
           </button>
         )}
       </div>
+      )}
     </main>
   );
 }
@@ -232,6 +236,7 @@ interface GroupSectionProps {
   group: Group;
   services: Service[];
   editMode: boolean;
+  readOnly?: boolean;
   onToggleCollapse: () => void;
   onRename: () => void;
   onDelete: () => void;
@@ -243,6 +248,7 @@ function GroupSection({
   group,
   services,
   editMode,
+  readOnly = false,
   onToggleCollapse,
   onRename,
   onDelete,
@@ -292,13 +298,15 @@ function GroupSection({
           )}
         </div>
 
-        <button
-          onClick={onAddService}
-          className="px-2.5 py-1 rounded-xl text-xs bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 transition cursor-pointer"
-        >
-          <Plus size={13} />
-          <span>添加卡片</span>
-        </button>
+        {!readOnly && (
+          <button
+            onClick={onAddService}
+            className="px-2.5 py-1 rounded-xl text-xs bg-[var(--surface-pill)] hover:bg-[var(--surface-pill-hover)] border border-[var(--card-border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 transition cursor-pointer"
+          >
+            <Plus size={13} />
+            <span>添加卡片</span>
+          </button>
+        )}
       </div>
 
       {!group.collapsed && (
@@ -306,17 +314,17 @@ function GroupSection({
           {services.length > 0 ? (
             <div className="bento-grid">
               {services.map((svc) => (
-                <ServiceCard key={svc.id} service={svc} onEdit={onEditService} />
+                <ServiceCard key={svc.id} service={svc} onEdit={onEditService} readOnly={readOnly} />
               ))}
             </div>
-          ) : (
+          ) : !readOnly ? (
             <div
               onClick={onAddService}
               className="glass-panel p-6 text-center text-xs text-[var(--text-muted)] border-dashed cursor-pointer hover:border-sky-400/40"
             >
               该分组暂无卡片，点击添加服务或从主机抽屉一键纳管 Docker 容器
             </div>
-          )}
+          ) : null}
         </SortableContext>
       )}
     </section>

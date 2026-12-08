@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Bell,
   Box,
   ExternalLink,
   Globe,
@@ -248,6 +249,17 @@ export function CommandPalette() {
         run: () => {
           setOpen(false);
           openFrpDrawer('tunnels');
+        },
+      },
+      {
+        id: 'act:alerts',
+        section: 'action',
+        title: '打开告警通知与历史抽屉',
+        subtitle: '配置飞书/企业微信/Bark/Telegram/Webhook 告警规则',
+        icon: <ActionIcon icon={<Bell size={16} style={{ color: 'var(--accent)' }} />} />,
+        run: () => {
+          setOpen(false);
+          useAppStore.getState().setAlertsDrawerOpen(true);
         },
       },
       {

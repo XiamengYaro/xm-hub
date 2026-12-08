@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { HostStatusPayload } from '../api/ws';
-import type { CreateHostResponse, DockerSnapshot, Host, HostMetricSample, HostMetrics } from '../types/api';
+import type { ContainerStat, CreateHostResponse, DockerSnapshot, Host, HostMetricSample, HostMetrics } from '../types/api';
 
 interface HostsState {
   hosts: Host[];
   containersByHost: Record<string, DockerSnapshot>;
+  statsByHost: Record<string, ContainerStat[]>;
   metricsHistory: Record<string, HostMetricSample[]>;
 
   setHosts: (hosts: Host[]) => void;
@@ -15,6 +16,8 @@ interface HostsState {
   deleteHost: (id: string) => Promise<void>;
   rotateHostToken: (id: string) => Promise<{ token: string; install_commands: Record<string, string> }>;
   fetchContainers: (hostId: string) => Promise<DockerSnapshot>;
+  fetchContainerStats: (hostId: string) => Promise<ContainerStat[]>;
+  fetchContainerLogs: (hostId: string, cid: string, tail?: number) => Promise<string>;
   containerAction: (hostId: string, cid: string, action: 'start' | 'stop' | 'restart') => Promise<void>;
   fetchMetricsHistory: (hostId: string, range?: '1h' | '24h') => Promise<void>;
 
@@ -26,6 +29,7 @@ interface HostsState {
 export const useHostsStore = create<HostsState>((set, get) => ({
   hosts: [],
   containersByHost: {},
+  statsByHost: {},
   metricsHistory: {},
 
   setHosts: (hosts) => set({ hosts }),
@@ -73,6 +77,20 @@ export const useHostsStore = create<HostsState>((set, get) => ({
       ),
     }));
     return snap;
+  },
+
+  fetchContainerStats: async (hostId) => {
+    const res = await api.containerStats(hostId);
+    const stats = res.stats || [];
+    set((s) => ({
+      statsByHost: { ...s.statsByHost, [hostId]: stats },
+    }));
+    return stats;
+  },
+
+  fetchContainerLogs: async (hostId, cid, tail = 200) => {
+    const res = await api.containerLogs(hostId, cid, tail);
+    return res.logs || '';
   },
 
   containerAction: async (hostId, cid, action) => {

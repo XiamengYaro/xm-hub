@@ -26,6 +26,15 @@ type Prober struct {
 	sink       Sink
 	interval   time.Duration
 	httpClient *http.Client
+	lastPrune  time.Time
+	alertMu    sync.RWMutex
+	alertHook  func(svc model.Service, res protocol.ProbeResult)
+}
+
+func (p *Prober) SetAlertHook(fn func(svc model.Service, res protocol.ProbeResult)) {
+	p.alertMu.Lock()
+	p.alertHook = fn
+	p.alertMu.Unlock()
 }
 
 func NewProber(store *db.Store, sink Sink, intervalSec int) *Prober {
@@ -96,7 +105,7 @@ func (p *Prober) Sweep(ctx context.Context) {
 					return
 				}
 				res := p.CheckService(ctx, svc)
-				p.sink.UpdateProbeResult(res)
+				p.recordResult(ctx, svc, res)
 			}
 		}()
 	}
@@ -106,6 +115,11 @@ func (p *Prober) Sweep(ctx context.Context) {
 	}
 	close(jobs)
 	wg.Wait()
+
+	if p.store != nil && time.Since(p.lastPrune) >= time.Hour {
+		p.lastPrune = time.Now()
+		_ = p.store.PruneOldProbeSamples(ctx, time.Now().Add(-24*time.Hour).Unix())
+	}
 }
 
 func (p *Prober) ProbeServiceAsync(svc model.Service) {
@@ -116,8 +130,28 @@ func (p *Prober) ProbeServiceAsync(svc model.Service) {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		res := p.CheckService(ctx, svc)
-		p.sink.UpdateProbeResult(res)
+		p.recordResult(ctx, svc, res)
 	}()
+}
+
+func (p *Prober) recordResult(ctx context.Context, svc model.Service, res protocol.ProbeResult) {
+	p.sink.UpdateProbeResult(res)
+	if p.store != nil {
+		_ = p.store.InsertProbeSample(ctx, model.ServiceProbeSample{
+			ServiceID:    svc.ID,
+			Up:           res.Up,
+			LatencyMs:    res.LatencyMs,
+			StatusCode:   res.StatusCode,
+			CertDaysLeft: res.CertDaysLeft,
+			TSUnix:       res.CheckedAt,
+		})
+	}
+	p.alertMu.RLock()
+	hook := p.alertHook
+	p.alertMu.RUnlock()
+	if hook != nil {
+		hook(svc, res)
+	}
 }
 
 func (p *Prober) CheckService(ctx context.Context, svc model.Service) protocol.ProbeResult {
@@ -141,7 +175,15 @@ func (p *Prober) CheckService(ctx context.Context, svc model.Service) protocol.P
 
 	switch svc.ProbeType {
 	case "http":
-		return p.checkHTTP(ctx, svc.ID, target, now)
+		res := p.checkHTTP(ctx, svc.ID, target, now)
+		if res.CertDaysLeft == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(svc.ExternalURL)), "https://") {
+			if exp := p.checkTLSCert(ctx, svc.ExternalURL); exp != nil {
+				days := int(time.Until(*exp).Hours() / 24)
+				res.CertDaysLeft = &days
+				res.CertNotAfter = exp.UTC().Format(time.RFC3339)
+			}
+		}
+		return res
 	case "tcp":
 		return p.checkTCP(ctx, svc.ID, target, now)
 	default:
@@ -155,9 +197,9 @@ func (p *Prober) checkHTTP(ctx context.Context, serviceID, target string, checke
 	}
 
 	start := time.Now()
-	statusCode, err := p.doHTTP(ctx, http.MethodHead, target)
+	statusCode, certExp, err := p.doHTTP(ctx, http.MethodHead, target)
 	if err != nil || statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusNotImplemented || statusCode == http.StatusBadRequest {
-		statusCode, err = p.doHTTP(ctx, http.MethodGet, target)
+		statusCode, certExp, err = p.doHTTP(ctx, http.MethodGet, target)
 	}
 	latency := time.Since(start).Milliseconds()
 
@@ -166,6 +208,11 @@ func (p *Prober) checkHTTP(ctx context.Context, serviceID, target string, checke
 		LatencyMs:  latency,
 		StatusCode: statusCode,
 		CheckedAt:  checkedAt,
+	}
+	if certExp != nil {
+		days := int(time.Until(*certExp).Hours() / 24)
+		res.CertDaysLeft = &days
+		res.CertNotAfter = certExp.UTC().Format(time.RFC3339)
 	}
 	if err != nil {
 		res.Up = false
@@ -176,20 +223,51 @@ func (p *Prober) checkHTTP(ctx context.Context, serviceID, target string, checke
 	return res
 }
 
-func (p *Prober) doHTTP(ctx context.Context, method, target string) (int, error) {
+func (p *Prober) doHTTP(ctx context.Context, method, target string) (int, *time.Time, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, method, target, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	req.Header.Set("User-Agent", "XM-Hub-Prober/1.0")
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	var certExp *time.Time
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		exp := resp.TLS.PeerCertificates[0].NotAfter
+		certExp = &exp
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode, nil
+	return resp.StatusCode, certExp, nil
+}
+
+func (p *Prober) checkTLSCert(ctx context.Context, rawURL string) *time.Time {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	addr := u.Host
+	if !strings.Contains(addr, ":") {
+		addr = net.JoinHostPort(addr, "443")
+	}
+	d := &net.Dialer{Timeout: 4 * time.Second}
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{
+		ServerName:         u.Hostname(),
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	certs := conn.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return nil
+	}
+	exp := certs[0].NotAfter
+	return &exp
 }
 
 func (p *Prober) checkTCP(ctx context.Context, serviceID, target string, checkedAt int64) protocol.ProbeResult {

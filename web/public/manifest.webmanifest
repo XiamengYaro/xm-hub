@@ -1,0 +1,17 @@
+{
+  "name": "XM-Hub — NAS & Homelab Console",
+  "short_name": "XM-Hub",
+  "description": "Self-hosted NAS & Homelab navigation, host telemetry, Docker & FRP console",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

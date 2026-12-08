@@ -143,3 +143,71 @@ func TestMetricSamplingAndPruning(t *testing.T) {
 		t.Fatalf("unexpected remaining samples: %+v, err=%v", samples, err)
 	}
 }
+
+func TestV11MigrationNewWidgetsProbeSamplesAlertsAndWOL(t *testing.T) {
+	sqlDB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer sqlDB.Close()
+
+	store := NewStore(sqlDB)
+	ctx := context.Background()
+
+	ws, _ := store.CreateWorkspace(ctx, model.Workspace{Name: "总览"})
+	grp, _ := store.CreateGroup(ctx, model.Group{WorkspaceID: ws.ID, Name: "组件"})
+
+	frpSvc, err := store.CreateService(ctx, model.Service{
+		GroupID:    grp.ID,
+		Name:       "FRP 状态",
+		WidgetType: "frp_stats",
+		CardSize:   "2x1",
+		IsPublic:   true,
+	})
+	if err != nil || !frpSvc.IsPublic || frpSvc.WidgetType != "frp_stats" {
+		t.Fatalf("CreateService frp_stats failed: %+v err=%v", frpSvc, err)
+	}
+
+	days := 12
+	now := time.Now().Unix()
+	if err := store.InsertProbeSample(ctx, model.ServiceProbeSample{
+		ServiceID:    frpSvc.ID,
+		Up:           true,
+		LatencyMs:    18,
+		StatusCode:   200,
+		CertDaysLeft: &days,
+		TSUnix:       now,
+	}); err != nil {
+		t.Fatalf("InsertProbeSample: %v", err)
+	}
+	pSamples, err := store.QueryProbeSamples(ctx, frpSvc.ID, now-60)
+	if err != nil || len(pSamples) != 1 || pSamples[0].CertDaysLeft == nil || *pSamples[0].CertDaysLeft != 12 {
+		t.Fatalf("unexpected probe samples: %+v err=%v", pSamples, err)
+	}
+
+	if err := store.InsertAlertEvent(ctx, model.AlertEvent{
+		RuleKey:      "host:local:offline",
+		Level:        "critical",
+		Source:       "host",
+		Title:        "主机离线",
+		Message:      "NAS 离线",
+		SentChannels: []string{"feishu"},
+	}); err != nil {
+		t.Fatalf("InsertAlertEvent: %v", err)
+	}
+	evs, err := store.ListAlertEvents(ctx, 10)
+	if err != nil || len(evs) != 1 || evs[0].Title != "主机离线" {
+		t.Fatalf("unexpected alert events: %+v err=%v", evs, err)
+	}
+
+	wd, err := store.CreateWOLDevice(ctx, model.WOLDevice{
+		Name:    "Gaming-PC",
+		MacAddr: "AA:BB:CC:DD:EE:FF",
+	})
+	if err != nil || wd.Port != 9 {
+		t.Fatalf("CreateWOLDevice: %+v err=%v", wd, err)
+	}
+	if err := store.DeleteWOLDevice(ctx, wd.ID); err != nil {
+		t.Fatalf("DeleteWOLDevice: %v", err)
+	}
+}

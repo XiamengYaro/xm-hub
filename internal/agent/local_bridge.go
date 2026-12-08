@@ -10,12 +10,19 @@ import (
 	"xm-hub/internal/protocol"
 )
 
+// LocalDockerCaller exposes read-only Docker diagnostics on the local host.
+type LocalDockerCaller interface {
+	Logs(ctx context.Context, containerID string, tail int) (string, error)
+	Stats(ctx context.Context) ([]protocol.ContainerStat, error)
+}
+
 // LocalSink receives telemetry and Docker snapshots directly inside xmhub server.
 type LocalSink interface {
 	UpdateLocalStatus(hostID string, status string, dockerEnabled, dockerReadonly bool, meta protocol.HostMeta)
 	IngestMetrics(hostID string, m protocol.HostMetrics)
 	IngestContainers(hostID string, snap protocol.DockerSnapshot)
 	RegisterLocalExecutor(hostID string, exec func(ctx context.Context, cmd protocol.CommandExec) protocol.CommandResult)
+	RegisterLocalDocker(hostID string, caller LocalDockerCaller)
 }
 
 // LocalBridge collects hardware metrics and Docker state for the local host without WebSocket overhead.
@@ -38,6 +45,7 @@ func NewLocalBridge(cfg config.ServerConfig, version string, sink LocalSink) *Lo
 }
 
 func (b *LocalBridge) Start(ctx context.Context) {
+	b.sink.RegisterLocalDocker(b.hostID, b.docker)
 	b.sink.RegisterLocalExecutor(b.hostID, func(execCtx context.Context, cmd protocol.CommandExec) protocol.CommandResult {
 		err := b.docker.Action(execCtx, cmd.ContainerID, cmd.Action)
 		res := protocol.CommandResult{

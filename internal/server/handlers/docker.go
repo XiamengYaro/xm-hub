@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -85,4 +86,39 @@ func (h *DockerHandler) ContainerAction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *DockerHandler) ContainerLogs(w http.ResponseWriter, r *http.Request) {
+	hostID := chi.URLParam(r, "id")
+	cid := chi.URLParam(r, "cid")
+	if _, err := h.deps.Store.GetHost(r.Context(), hostID); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	tail := 200
+	if raw := r.URL.Query().Get("tail"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 2000 {
+			tail = n
+		}
+	}
+	resp, err := h.deps.Hub.ExecuteDockerLogs(r.Context(), hostID, cid, tail)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *DockerHandler) ContainerStats(w http.ResponseWriter, r *http.Request) {
+	hostID := chi.URLParam(r, "id")
+	if _, err := h.deps.Store.GetHost(r.Context(), hostID); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	resp, err := h.deps.Hub.ExecuteDockerStats(r.Context(), hostID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

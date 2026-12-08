@@ -8,24 +8,29 @@ import {
   GripVertical,
   Pencil,
   RotateCw,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { api } from '../../api/client';
 import { ServiceIcon } from '../../components/ServiceIcon';
 import { resolveServiceUrl } from '../../lib/network';
 import { useAppStore } from '../../stores/useAppStore';
 import { useDashboardStore } from '../../stores/useDashboardStore';
 import { useHostsStore } from '../../stores/useHostsStore';
-import type { Service } from '../../types/api';
+import type { Service, ServiceUptimeResponse } from '../../types/api';
 import { ClockWeatherWidget } from './ClockWeatherWidget';
+import { FrpStatsWidget } from './FrpStatsWidget';
 import { HostStatsWidget } from './HostStatsWidget';
+import { NotesWidget } from './NotesWidget';
 
 interface ServiceCardProps {
   service: Service;
   onEdit: (service: Service) => void;
   isOverlay?: boolean;
+  readOnly?: boolean;
 }
 
-export function ServiceCard({ service, onEdit, isOverlay = false }: ServiceCardProps) {
+export function ServiceCard({ service, onEdit, isOverlay = false, readOnly = false }: ServiceCardProps) {
   const editMode = useAppStore((s) => s.editMode);
   const networkMode = useAppStore((s) => s.networkMode);
   const appearance = useAppStore((s) => s.appearance);
@@ -38,6 +43,8 @@ export function ServiceCard({ service, onEdit, isOverlay = false }: ServiceCardP
 
   const [copied, setCopied] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [uptime, setUptime] = useState<ServiceUptimeResponse | null>(null);
+  const [uptimeLoaded, setUptimeLoaded] = useState(false);
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: service.id,
@@ -120,11 +127,23 @@ export function ServiceCard({ service, onEdit, isOverlay = false }: ServiceCardP
       ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
       : 'bg-rose-400 shadow-[0_0_8px_#fb7185]';
 
+  const handleMouseEnter = () => {
+    if (readOnly || uptimeLoaded || service.widget_type !== 'service' || service.probe_type === 'none') {
+      return;
+    }
+    setUptimeLoaded(true);
+    api
+      .serviceUptime(service.id)
+      .then((res) => setUptime(res))
+      .catch(() => {});
+  };
+
   return (
     <div
       ref={setNodeRef}
       style={style}
       onClick={handleCardClick}
+      onMouseEnter={handleMouseEnter}
       title={resolved.url ? `${service.name} · ${resolved.url}` : service.name}
       className={`group relative glass-panel ${
         editMode ? '' : 'glass-panel-interactive cursor-pointer'
@@ -166,6 +185,10 @@ export function ServiceCard({ service, onEdit, isOverlay = false }: ServiceCardP
         <HostStatsWidget service={service} />
       ) : service.widget_type === 'clock_weather' ? (
         <ClockWeatherWidget service={service} />
+      ) : service.widget_type === 'frp_stats' ? (
+        <FrpStatsWidget service={service} />
+      ) : service.widget_type === 'notes' ? (
+        <NotesWidget service={service} readOnly={readOnly} />
       ) : service.card_size === '1x1' ? (
         <div className="h-full p-3.5 flex flex-col items-center justify-center text-center gap-2 relative">
           {service.probe_type !== 'none' && (
@@ -217,6 +240,45 @@ export function ServiceCard({ service, onEdit, isOverlay = false }: ServiceCardP
               {service.probe_type !== 'none' && probe && (
                 <span className="tabular-nums">
                   {probe.up ? `${probe.latency_ms}ms` : '离线'}
+                </span>
+              )}
+              {probe?.cert_days_left != null && probe.cert_days_left <= 14 && (
+                <span
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] ${
+                    probe.cert_days_left <= 3
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}
+                  title={`HTTPS 证书将在 ${probe.cert_days_left} 天后过期`}
+                >
+                  <ShieldAlert size={10} />
+                  <span>{probe.cert_days_left}d</span>
+                </span>
+              )}
+              {uptime && uptime.sample_count > 0 && (
+                <span
+                  className="hidden group-hover:inline-flex items-center gap-0.5"
+                  title={`24h 可用率 ${uptime.uptime_pct.toFixed(1)}%`}
+                >
+                  <span className="inline-flex items-center gap-[1.5px]">
+                    {uptime.buckets.slice(-16).map((b, idx) => (
+                      <span
+                        key={idx}
+                        className={`w-[2.5px] h-2.5 rounded-full ${
+                          b.status === 'up'
+                            ? 'bg-emerald-400/80'
+                            : b.status === 'partial'
+                              ? 'bg-amber-400/80'
+                              : b.status === 'down'
+                                ? 'bg-rose-400/80'
+                                : 'bg-slate-500/30'
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className="text-[10px] tabular-nums ml-0.5">
+                    {uptime.uptime_pct.toFixed(0)}%
+                  </span>
                 </span>
               )}
               {boundContainer && (

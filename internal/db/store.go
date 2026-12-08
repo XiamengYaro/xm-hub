@@ -529,7 +529,7 @@ func (s *Store) ListServices(ctx context.Context) ([]model.Service, error) {
 		SELECT id, group_id, host_id, container_name, name, description,
 		       internal_url, external_url, card_size, widget_type, widget_config_json,
 		       icon_type, icon_value, icon_style_json, probe_type, probe_target,
-		       tags_json, sort_order, created_at, updated_at
+		       tags_json, is_public, sort_order, created_at, updated_at
 		FROM services
 		ORDER BY sort_order ASC, created_at ASC
 	`)
@@ -557,7 +557,7 @@ func (s *Store) GetService(ctx context.Context, id string) (model.Service, error
 		SELECT id, group_id, host_id, container_name, name, description,
 		       internal_url, external_url, card_size, widget_type, widget_config_json,
 		       icon_type, icon_value, icon_style_json, probe_type, probe_target,
-		       tags_json, sort_order, created_at, updated_at
+		       tags_json, is_public, sort_order, created_at, updated_at
 		FROM services WHERE id = ?
 	`, id)
 	svc, err := scanService(row)
@@ -583,13 +583,13 @@ func (s *Store) CreateService(ctx context.Context, svc model.Service) (model.Ser
 			id, group_id, host_id, container_name, name, description,
 			internal_url, external_url, card_size, widget_type, widget_config_json,
 			icon_type, icon_value, icon_style_json, probe_type, probe_target,
-			tags_json, sort_order
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			tags_json, is_public, sort_order
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		svc.ID, svc.GroupID, svc.HostID, svc.ContainerName, svc.Name, svc.Description,
 		svc.InternalURL, svc.ExternalURL, svc.CardSize, svc.WidgetType, widgetCfg,
 		svc.IconType, svc.IconValue, iconStyleJSON, svc.ProbeType, svc.ProbeTarget,
-		tagsJSON, svc.SortOrder,
+		tagsJSON, boolToInt(svc.IsPublic), svc.SortOrder,
 	)
 	if err != nil {
 		return model.Service{}, err
@@ -609,13 +609,13 @@ func (s *Store) UpdateService(ctx context.Context, svc model.Service) (model.Ser
 			group_id = ?, host_id = ?, container_name = ?, name = ?, description = ?,
 			internal_url = ?, external_url = ?, card_size = ?, widget_type = ?, widget_config_json = ?,
 			icon_type = ?, icon_value = ?, icon_style_json = ?, probe_type = ?, probe_target = ?,
-			tags_json = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
+			tags_json = ?, is_public = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`,
 		svc.GroupID, svc.HostID, svc.ContainerName, svc.Name, svc.Description,
 		svc.InternalURL, svc.ExternalURL, svc.CardSize, svc.WidgetType, widgetCfg,
 		svc.IconType, svc.IconValue, iconStyleJSON, svc.ProbeType, svc.ProbeTarget,
-		tagsJSON, svc.SortOrder, svc.ID,
+		tagsJSON, boolToInt(svc.IsPublic), svc.SortOrder, svc.ID,
 	)
 	if err != nil {
 		return model.Service{}, err
@@ -809,16 +809,18 @@ func scanService(row scanner) (model.Service, error) {
 	var svc model.Service
 	var hostID, containerName sql.NullString
 	var widgetCfgStr, iconStyleStr, tagsStr string
+	var isPublicInt int
 
 	err := row.Scan(
 		&svc.ID, &svc.GroupID, &hostID, &containerName, &svc.Name, &svc.Description,
 		&svc.InternalURL, &svc.ExternalURL, &svc.CardSize, &svc.WidgetType, &widgetCfgStr,
 		&svc.IconType, &svc.IconValue, &iconStyleStr, &svc.ProbeType, &svc.ProbeTarget,
-		&tagsStr, &svc.SortOrder, &svc.CreatedAt, &svc.UpdatedAt,
+		&tagsStr, &isPublicInt, &svc.SortOrder, &svc.CreatedAt, &svc.UpdatedAt,
 	)
 	if err != nil {
 		return model.Service{}, err
 	}
+	svc.IsPublic = isPublicInt != 0
 	if hostID.Valid {
 		v := hostID.String
 		svc.HostID = &v
@@ -890,4 +892,192 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// --- Service Probe Samples (24h Uptime & SSL Certs) ---
+
+func (s *Store) InsertProbeSample(ctx context.Context, sample model.ServiceProbeSample) error {
+	var certDays any = nil
+	if sample.CertDaysLeft != nil {
+		certDays = *sample.CertDaysLeft
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO service_probe_samples (service_id, up, latency_ms, status_code, cert_days_left, ts_unix)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, sample.ServiceID, boolToInt(sample.Up), sample.LatencyMs, sample.StatusCode, certDays, sample.TSUnix)
+	return err
+}
+
+func (s *Store) QueryProbeSamples(ctx context.Context, serviceID string, sinceUnix int64) ([]model.ServiceProbeSample, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, service_id, up, latency_ms, status_code, cert_days_left, ts_unix
+		FROM service_probe_samples
+		WHERE service_id = ? AND ts_unix >= ?
+		ORDER BY ts_unix ASC
+	`, serviceID, sinceUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []model.ServiceProbeSample
+	for rows.Next() {
+		var item model.ServiceProbeSample
+		var upInt int
+		var certDays sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.ServiceID, &upInt, &item.LatencyMs, &item.StatusCode, &certDays, &item.TSUnix); err != nil {
+			return nil, err
+		}
+		item.Up = upInt != 0
+		if certDays.Valid {
+			v := int(certDays.Int64)
+			item.CertDaysLeft = &v
+		}
+		out = append(out, item)
+	}
+	if out == nil {
+		out = []model.ServiceProbeSample{}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PruneOldProbeSamples(ctx context.Context, beforeUnix int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM service_probe_samples WHERE ts_unix < ?`, beforeUnix)
+	return err
+}
+
+// --- Alert Events ---
+
+func (s *Store) InsertAlertEvent(ctx context.Context, ev model.AlertEvent) error {
+	if ev.SentChannels == nil {
+		ev.SentChannels = []string{}
+	}
+	chBytes, _ := json.Marshal(ev.SentChannels)
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO alert_events (rule_key, level, source, title, message, sent_channels_json)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, ev.RuleKey, ev.Level, ev.Source, ev.Title, ev.Message, string(chBytes)); err != nil {
+		return err
+	}
+	// Keep only the latest 500 alert events
+	_, _ = s.db.ExecContext(ctx, `
+		DELETE FROM alert_events WHERE id NOT IN (SELECT id FROM alert_events ORDER BY id DESC LIMIT 500)
+	`)
+	return nil
+}
+
+func (s *Store) ListAlertEvents(ctx context.Context, limit int) ([]model.AlertEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, rule_key, level, source, title, message, sent_channels_json, created_at
+		FROM alert_events
+		ORDER BY id DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []model.AlertEvent
+	for rows.Next() {
+		var ev model.AlertEvent
+		var chStr string
+		if err := rows.Scan(&ev.ID, &ev.RuleKey, &ev.Level, &ev.Source, &ev.Title, &ev.Message, &chStr, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		if chStr != "" {
+			_ = json.Unmarshal([]byte(chStr), &ev.SentChannels)
+		}
+		if ev.SentChannels == nil {
+			ev.SentChannels = []string{}
+		}
+		out = append(out, ev)
+	}
+	if out == nil {
+		out = []model.AlertEvent{}
+	}
+	return out, rows.Err()
+}
+
+// --- Wake-on-LAN Devices ---
+
+func (s *Store) ListWOLDevices(ctx context.Context) ([]model.WOLDevice, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, mac_addr, broadcast_ip, port, host_id, created_at
+		FROM wol_devices ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []model.WOLDevice
+	for rows.Next() {
+		var d model.WOLDevice
+		var hostID sql.NullString
+		if err := rows.Scan(&d.ID, &d.Name, &d.MacAddr, &d.BroadcastIP, &d.Port, &hostID, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		if hostID.Valid {
+			v := hostID.String
+			d.HostID = &v
+		}
+		out = append(out, d)
+	}
+	if out == nil {
+		out = []model.WOLDevice{}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetWOLDevice(ctx context.Context, id string) (model.WOLDevice, error) {
+	var d model.WOLDevice
+	var hostID sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, mac_addr, broadcast_ip, port, host_id, created_at
+		FROM wol_devices WHERE id = ?
+	`, id).Scan(&d.ID, &d.Name, &d.MacAddr, &d.BroadcastIP, &d.Port, &hostID, &d.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.WOLDevice{}, ErrNotFound
+	}
+	if hostID.Valid {
+		v := hostID.String
+		d.HostID = &v
+	}
+	return d, err
+}
+
+func (s *Store) CreateWOLDevice(ctx context.Context, d model.WOLDevice) (model.WOLDevice, error) {
+	if d.ID == "" {
+		d.ID = uuid.NewString()
+	}
+	if d.BroadcastIP == "" {
+		d.BroadcastIP = "255.255.255.255"
+	}
+	if d.Port <= 0 {
+		d.Port = 9
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO wol_devices (id, name, mac_addr, broadcast_ip, port, host_id)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, d.ID, d.Name, d.MacAddr, d.BroadcastIP, d.Port, d.HostID)
+	if err != nil {
+		return model.WOLDevice{}, err
+	}
+	return s.GetWOLDevice(ctx, d.ID)
+}
+
+func (s *Store) DeleteWOLDevice(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM wol_devices WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

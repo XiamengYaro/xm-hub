@@ -35,10 +35,13 @@ func NewRouter(deps *handlers.Deps) http.Handler {
 	backupH := handlers.NewBackupHandler(deps)
 	weatherH := handlers.NewWeatherHandler(deps)
 	frpH := handlers.NewFRPHandler(deps)
+	alertH := handlers.NewAlertHandler(deps)
+	wolH := handlers.NewWOLHandler(deps)
 
 	r.Route("/api", func(api chi.Router) {
 		// Public endpoints
 		api.Get("/system/bootstrap", sysH.Bootstrap)
+		api.Get("/guest/dashboard", dashH.GuestGet)
 		api.Post("/auth/setup", authH.Setup)
 		api.Post("/auth/login", authH.Login)
 		api.Post("/auth/logout", authH.Logout)
@@ -67,6 +70,7 @@ func NewRouter(deps *handlers.Deps) http.Handler {
 			priv.Put("/services/reorder", svcH.Reorder)
 			priv.Patch("/services/{id}", svcH.Update)
 			priv.Delete("/services/{id}", svcH.Delete)
+			priv.Get("/services/{id}/uptime", svcH.Uptime)
 
 			priv.Get("/hosts", hostH.List)
 			priv.Post("/hosts", hostH.Create)
@@ -76,6 +80,8 @@ func NewRouter(deps *handlers.Deps) http.Handler {
 			priv.Get("/hosts/{id}/metrics", hostH.Metrics)
 
 			priv.Get("/hosts/{id}/containers", dockerH.ListContainers)
+			priv.Get("/hosts/{id}/containers/stats", dockerH.ContainerStats)
+			priv.Get("/hosts/{id}/containers/{cid}/logs", dockerH.ContainerLogs)
 			priv.Post("/hosts/{id}/containers/{cid}/{action}", dockerH.ContainerAction)
 
 			priv.Get("/assets", assetH.List)
@@ -95,6 +101,18 @@ func NewRouter(deps *handlers.Deps) http.Handler {
 
 			priv.Get("/settings/appearance", setH.GetAppearance)
 			priv.Put("/settings/appearance", setH.UpdateAppearance)
+			priv.Get("/settings/guest", sysH.GetGuestSettings)
+			priv.Put("/settings/guest", sysH.SaveGuestSettings)
+
+			priv.Get("/alerts/config", alertH.GetConfig)
+			priv.Put("/alerts/config", alertH.SaveConfig)
+			priv.Post("/alerts/test", alertH.Test)
+			priv.Get("/alerts/events", alertH.Events)
+
+			priv.Get("/wol/devices", wolH.List)
+			priv.Post("/wol/devices", wolH.Create)
+			priv.Delete("/wol/devices/{id}", wolH.Delete)
+			priv.Post("/wol/devices/{id}/wake", wolH.Wake)
 
 			priv.Get("/frp/overview", frpH.Overview)
 			priv.Get("/frp/config", frpH.GetConfig)

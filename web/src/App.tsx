@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { api } from './api/client';
 import { connectRealtimeWS } from './api/ws';
+import { AlertsDrawer } from './features/alerts/AlertsDrawer';
 import { AuthScreen } from './features/auth/AuthScreen';
 import { BackgroundStage } from './features/background/BackgroundStage';
 import { CustomStyleInjector } from './features/background/CustomStyleInjector';
@@ -37,16 +39,49 @@ export function App() {
   const [editingService, setEditingService] = useState<Service | null>(null);
   const [defaultGroupId, setDefaultGroupId] = useState<string | undefined>(undefined);
   const [adoptDraft, setAdoptDraft] = useState<Partial<Service> | null>(null);
+  const [loginRequested, setLoginRequested] = useState(false);
 
   useEffect(() => {
     void fetchBootstrap();
   }, [fetchBootstrap]);
 
+  useEffect(() => {
+    const handler = () => {
+      useFrpStore.getState().openDrawer('tunnels');
+    };
+    window.addEventListener('xm:open-frp', handler);
+    return () => window.removeEventListener('xm:open-frp', handler);
+  }, []);
+
   const isAuthed =
     bootstrap !== null && (bootstrap.auth_mode === 'none' || bootstrap.authenticated);
+  const isGuestMode =
+    bootstrap !== null && !isAuthed && Boolean(bootstrap.guest_enabled) && !loginRequested;
+
+  useEffect(() => {
+    if (!isGuestMode) return;
+    api
+      .guestDashboard()
+      .then((g) => {
+        useDashboardStore.setState({
+          workspaces: g.workspaces || [],
+          groups: g.groups || [],
+          services: g.services || [],
+          probes: g.probes || {},
+        });
+        if (g.workspaces?.length > 0 && !useAppStore.getState().activeWorkspaceId) {
+          useAppStore.getState().setActiveWorkspaceId(g.workspaces[0].id);
+        }
+        if (g.appearance) {
+          useAppStore.getState().setAppearance(g.appearance);
+        }
+      })
+      .catch(() => {});
+  }, [isGuestMode]);
 
   useEffect(() => {
     if (!isAuthed) return;
+    setLoginRequested(false);
 
     void fetchDashboard().catch(() => {});
     void fetchFrpOverview().catch(() => {});
@@ -119,6 +154,11 @@ export function App() {
             </button>
           </div>
         </div>
+      ) : isGuestMode ? (
+        <>
+          <TopBar readOnly onGuestLogin={() => setLoginRequested(true)} />
+          <BentoBoard readOnly onAddService={() => {}} onEditService={() => {}} />
+        </>
       ) : !isAuthed && bootstrap ? (
         <AuthScreen initialized={bootstrap.initialized} />
       ) : (
@@ -129,6 +169,7 @@ export function App() {
           <BentoBoard onAddService={openAddService} onEditService={openEditService} />
           <HostsDrawer onAdoptContainer={openAdoptContainer} />
           <FrpDrawer />
+          <AlertsDrawer />
           <ServiceModal
             open={modalOpen}
             onClose={() => setModalOpen(false)}

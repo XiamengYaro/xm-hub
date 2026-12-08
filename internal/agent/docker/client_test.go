@@ -1,7 +1,9 @@
 package docker
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -74,6 +76,44 @@ func startMockDockerUnixServer(t *testing.T) (string, *[]string) {
 			_ = json.NewEncoder(w).Encode(info)
 			return
 		}
+		if len(parts) == 2 && parts[1] == "logs" && r.Method == http.MethodGet {
+			var buf bytes.Buffer
+			writeFrame := func(stream byte, msg string) {
+				hdr := make([]byte, 8)
+				hdr[0] = stream
+				binary.BigEndian.PutUint32(hdr[4:8], uint32(len(msg)))
+				buf.Write(hdr)
+				buf.WriteString(msg)
+			}
+			writeFrame(1, "2026-12-08T12:00:00Z stdout hello\n")
+			writeFrame(2, "2026-12-08T12:00:01Z stderr warn\n")
+			_, _ = w.Write(buf.Bytes())
+			return
+		}
+		if len(parts) == 2 && parts[1] == "stats" && r.Method == http.MethodGet {
+			resp := map[string]any{
+				"cpu_stats": map[string]any{
+					"cpu_usage":        map[string]any{"total_usage": 250000000},
+					"system_cpu_usage": 1000000000,
+					"online_cpus":      2,
+				},
+				"precpu_stats": map[string]any{
+					"cpu_usage":        map[string]any{"total_usage": 200000000},
+					"system_cpu_usage": 800000000,
+				},
+				"memory_stats": map[string]any{
+					"usage": 104857600,
+					"limit": 1073741824,
+					"stats": map[string]any{"cache": 4857600},
+				},
+				"networks": map[string]any{
+					"eth0": map[string]any{"rx_bytes": 1024, "tx_bytes": 2048},
+				},
+				"pids_stats": map[string]any{"current": 12},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
 		if len(parts) == 2 && r.Method == http.MethodPost {
 			mu.Lock()
 			actions = append(actions, parts[0]+":"+parts[1])
@@ -140,5 +180,34 @@ func TestDockerClientOverUnixSocket(t *testing.T) {
 	roClient := NewClient("unix://"+sockPath, true)
 	if err := roClient.Action(ctx, "cont-jellyfin-123456", "start"); err == nil {
 		t.Fatal("expected readonly client to reject action")
+	}
+}
+
+func TestDockerClientLogsAndStats(t *testing.T) {
+	sockPath, _ := startMockDockerUnixServer(t)
+	ctx := context.Background()
+	client := NewClient("unix://"+sockPath, false)
+
+	logs, err := client.Logs(ctx, "cont-jellyfin-123456", 50)
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+	if !strings.Contains(logs, "stdout hello") || !strings.Contains(logs, "stderr warn") {
+		t.Fatalf("unexpected decoded logs: %q", logs)
+	}
+
+	stats, err := client.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if len(stats) != 2 {
+		t.Fatalf("expected 2 container stats, got %d", len(stats))
+	}
+	// CPU = (50_000_000 / 200_000_000) * 2 * 100 = 50%
+	if stats[0].CPUPct < 49.9 || stats[0].CPUPct > 50.1 {
+		t.Fatalf("expected ~50%% CPU, got %v", stats[0].CPUPct)
+	}
+	if stats[0].MemUsed != 100000000 || stats[0].NetRx != 1024 || stats[0].NetTx != 2048 {
+		t.Fatalf("unexpected mem/net: %+v", stats[0])
 	}
 }

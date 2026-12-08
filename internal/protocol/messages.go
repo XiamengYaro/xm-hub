@@ -10,6 +10,10 @@ const (
 	MsgDockerSnapshot = "docker.snapshot"
 	MsgCommandExec    = "command.exec"
 	MsgCommandResult  = "command.result"
+	MsgDockerLogsReq  = "docker.logs.req"
+	MsgDockerLogsResp = "docker.logs.resp"
+	MsgDockerStatsReq  = "docker.stats.req"
+	MsgDockerStatsResp = "docker.stats.resp"
 	MsgLocalHTTPReq   = "local_http.req"
 	MsgLocalHTTPResp  = "local_http.resp"
 	MsgPing           = "ping"
@@ -156,12 +160,14 @@ type HostStatusEvent struct {
 }
 
 type ProbeResult struct {
-	ServiceID  string `json:"service_id"`
-	Up         bool   `json:"up"`
-	LatencyMs  int64  `json:"latency_ms"`
-	StatusCode int    `json:"status_code,omitempty"`
-	CheckedAt  int64  `json:"checked_at"`
-	Error      string `json:"error,omitempty"`
+	ServiceID    string `json:"service_id"`
+	Up           bool   `json:"up"`
+	LatencyMs    int64  `json:"latency_ms"`
+	StatusCode   int    `json:"status_code,omitempty"`
+	CertDaysLeft *int   `json:"cert_days_left,omitempty"`
+	CertNotAfter string `json:"cert_not_after,omitempty"`
+	CheckedAt    int64  `json:"checked_at"`
+	Error        string `json:"error,omitempty"`
 }
 
 // LocalHTTPReq instructs an Agent (or local bridge) to perform a strictly loopback-only HTTP request.
@@ -179,4 +185,31 @@ type LocalHTTPResp struct {
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       []byte            `json:"body,omitempty"`
 	Error      string            `json:"error,omitempty"`
+}
+
+type DockerLogsReq struct {
+	ContainerID string `json:"container_id"`
+	Tail        int    `json:"tail"`
+}
+
+type DockerLogsResp struct {
+	ContainerID string `json:"container_id"`
+	Logs        string `json:"logs"`
+	Error       string `json:"error,omitempty"`
+}
+
+type ContainerStat struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	CPUPct   float64 `json:"cpu_pct"`
+	MemUsed  uint64  `json:"mem_used"`
+	MemLimit uint64  `json:"mem_limit"`
+	MemPct   float64 `json:"mem_pct"`
+	NetRx    uint64  `json:"net_rx"`
+	NetTx    uint64  `json:"net_tx"`
+}
+
+type DockerStatsResp struct {
+	Stats []ContainerStat `json:"stats"`
+	Error string          `json:"error,omitempty"`
 }

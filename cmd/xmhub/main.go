@@ -22,6 +22,7 @@ import (
 	"xm-hub/internal/server/backup"
 	"xm-hub/internal/server/frp"
 	"xm-hub/internal/server/handlers"
+	"xm-hub/internal/server/notify"
 	"xm-hub/internal/server/probe"
 	"xm-hub/internal/server/weather"
 )
@@ -95,7 +96,12 @@ func runServer(args []string) error {
 	hub := server.NewHub(store)
 	hub.StartBackgroundLoops(ctx)
 
+	frpMgr := frp.NewManager(cfg.DataDir, cfg.Port, store, hub)
+	alerts := notify.NewEngine(cfg.DataDir, store, hub, frpMgr)
+	alerts.Start(ctx)
+
 	prober := probe.NewProber(store, hub, cfg.ProbeIntervalSec)
+	prober.SetAlertHook(alerts.EvaluateServiceProbe)
 	prober.Start(ctx)
 
 	if cfg.LocalHostEnabled {
@@ -109,8 +115,9 @@ func runServer(args []string) error {
 		Prober:   prober,
 		Assets:   assets.NewManager(cfg.DataDir, store),
 		Backup:   backup.NewManager(cfg.DataDir, store, config.Version),
-		FRP:      frp.NewManager(cfg.DataDir, cfg.Port, store, hub),
+		FRP:      frpMgr,
 		Weather:  weather.NewService(),
+		Alerts:   alerts,
 		Limiter:  auth.NewRateLimiter(10, 5*time.Minute),
 		AuthMode: cfg.AuthMode,
 		Version:  config.Version,
