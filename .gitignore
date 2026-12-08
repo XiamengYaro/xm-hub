@@ -1,0 +1,26 @@
+# Binaries & build outputs
+bin/
+dist/
+*.exe
+*.out
+coverage.out
+
+# Runtime & SQLite data
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Frontend dependencies & embedded build artifacts
+web/node_modules/
+internal/webui/dist/*
+!internal/webui/dist/index.html
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

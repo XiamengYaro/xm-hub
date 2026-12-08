@@ -1,0 +1,21 @@
+services:
+  xmhub-agent:
+    image: xm-hub:latest
+    container_name: xmhub-agent
+    command: ["agent"]
+    restart: unless-stopped
+    network_mode: host               # 准确采集宿主机真实网卡吞吐
+    environment:
+      - TZ=Asia/Shanghai
+      - XM_SERVER_URL=ws://192.168.1.10:8080
+      - XM_AGENT_TOKEN=REPLACE_WITH_HOST_TOKEN
+      - XM_DOCKER_READONLY=false     # 设为 true 则仅监控不允许远程启停容器
+      - HOST_PROC=/host/proc
+      - HOST_SYS=/host/sys
+    labels:
+      - "xm.protected=true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/rootfs:ro
