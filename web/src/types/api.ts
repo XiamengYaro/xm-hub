@@ -314,9 +314,26 @@ export interface FrpsServerInfo {
   vhost_https_port: number;
   total_traffic_in: number;
   total_traffic_out: number;
+  today_traffic_in: number;
+  today_traffic_out: number;
   cur_conns: number;
   client_counts: number;
+  max_pool_count: number;
+  max_ports_per_client: number;
   proxy_type_count: Record<string, number>;
+}
+
+export interface FrpClientInfo {
+  client_id: string;
+  run_id?: string;
+  user?: string;
+  hostname?: string;
+  client_ip?: string;
+  version?: string;
+  wire_protocol?: string;
+  online: boolean;
+  first_connected_at?: number;
+  last_connected_at?: number;
 }
 
 export interface FrpTunnel {
@@ -333,7 +350,15 @@ export interface FrpTunnel {
   custom_domains?: string[];
   subdomain?: string;
   bandwidth_limit?: string;
+  bandwidth_limit_mode?: string;
+  load_balancer_group?: string;
+  health_check_type?: string;
+  host_header_rewrite?: string;
+  plugin?: string;
   remote_addr?: string;
+  client_id?: string;
+  client_hostname?: string;
+  client_ip?: string;
   today_traffic_in: number;
   today_traffic_out: number;
   cur_conns: number;
@@ -352,6 +377,7 @@ export interface FrpOverview {
   frpc_host_id?: string;
   frps_host_id?: string;
   server_info?: FrpsServerInfo;
+  clients: FrpClientInfo[];
   tunnels: FrpTunnel[];
   default_domain_suffix: string;
   public_host: string;

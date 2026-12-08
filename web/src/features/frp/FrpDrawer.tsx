@@ -36,6 +36,20 @@ import type {
 } from '../../types/api';
 
 type ProtoFilter = 'all' | 'http' | 'tcp' | 'udp';
+type SortMode = 'default' | 'traffic' | 'conns' | 'name';
+
+function formatUnixTime(sec?: number): string {
+  if (!sec || sec <= 0) return '--';
+  return new Date(sec * 1000).toLocaleString();
+}
+
+function dayLabelFromOffset(idx: number, total: number): string {
+  const diff = total - 1 - idx;
+  if (diff === 0) return '今天';
+  if (diff === 1) return '昨天';
+  if (diff === 2) return '前天';
+  return `${diff}天前`;
+}
 
 export function FrpDrawer() {
   const open = useFrpStore((s) => s.drawerOpen);
@@ -69,6 +83,7 @@ export function FrpDrawer() {
 
   const [search, setSearch] = useState('');
   const [protoFilter, setProtoFilter] = useState<ProtoFilter>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('default');
   const [copiedName, setCopiedName] = useState('');
   const [actionMsg, setActionMsg] = useState('');
   const [actionErr, setActionErr] = useState('');
@@ -182,7 +197,7 @@ export function FrpDrawer() {
   const filteredTunnels = useMemo(() => {
     const list = overview?.tunnels || [];
     const q = search.trim().toLowerCase();
-    return list.filter((t) => {
+    const filtered = list.filter((t) => {
       if (protoFilter !== 'all') {
         if (protoFilter === 'http') {
           if (t.type !== 'http' && t.type !== 'https') return false;
@@ -199,13 +214,34 @@ export function FrpDrawer() {
         String(t.remote_port || ''),
         t.remote_addr || '',
         t.matched_service_name || '',
+        t.client_hostname || '',
+        t.client_ip || '',
         ...(t.custom_domains || []),
       ]
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [overview?.tunnels, search, protoFilter]);
+    if (sortMode === 'default') return filtered;
+    return [...filtered].sort((a, b) => {
+      if (sortMode === 'traffic') {
+        return (
+          b.today_traffic_in +
+          b.today_traffic_out -
+          (a.today_traffic_in + a.today_traffic_out)
+        );
+      }
+      if (sortMode === 'conns') {
+        if (b.cur_conns !== a.cur_conns) return b.cur_conns - a.cur_conns;
+        return (
+          b.today_traffic_in +
+          b.today_traffic_out -
+          (a.today_traffic_in + a.today_traffic_out)
+        );
+      }
+      return a.name.localeCompare(b.name);
+    });
+  }, [overview?.tunnels, search, protoFilter, sortMode]);
 
   if (!open) return null;
 
@@ -604,13 +640,19 @@ export function FrpDrawer() {
                         {totalOnline} / {(overview.tunnels || []).length}
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                        {overview.frpc_ok ? 'frpc 状态正常' : `frpc 异常: ${overview.frpc_error}`}
+                        {srvInfo && Object.keys(srvInfo.proxy_type_count || {}).length > 0
+                          ? Object.entries(srvInfo.proxy_type_count)
+                              .map(([k, v]) => `${k.toUpperCase()} ${v}`)
+                              .join(' · ')
+                          : overview.frpc_ok
+                            ? 'frpc 运行正常'
+                            : `frpc 异常: ${overview.frpc_error}`}
                       </div>
                     </div>
 
                     <div className="glass-panel p-3.5">
                       <div className="text-[var(--text-secondary)] flex items-center justify-between">
-                        <span>活跃连接</span>
+                        <span>连接与客户端</span>
                         {overview.frps_host_id && overview.frps_host_id !== 'local' && (
                           <span className="px-1.5 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300">
                             Agent 代理
@@ -618,41 +660,82 @@ export function FrpDrawer() {
                         )}
                       </div>
                       <div className="text-lg font-semibold tabular-nums mt-1">
-                        {srvInfo ? srvInfo.cur_conns : '--'}
+                        {srvInfo ? `${srvInfo.cur_conns} 连接` : '--'}
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
                         {overview.frps_ok
-                          ? `frps v${srvInfo?.version || ''} · ${srvInfo?.client_counts ?? 0} 客户端`
+                          ? `客户端 ${srvInfo?.client_counts ?? 0} · 池上限 ${srvInfo?.max_pool_count ?? '--'} · :${srvInfo?.bind_port || '--'}`
                           : `frps 未连接: ${overview.frps_error || ''}`}
                       </div>
                     </div>
 
                     <div className="glass-panel p-3.5">
                       <div className="text-[var(--text-secondary)] flex items-center gap-1">
-                        <ArrowDownUp size={12} className="text-sky-400" />
-                        <span>frps 累计入站</span>
+                        <Activity size={12} className="text-emerald-400" />
+                        <span>今日流量（入 / 出）</span>
                       </div>
-                      <div className="text-lg font-semibold tabular-nums mt-1">
-                        {srvInfo ? formatBytes(srvInfo.total_traffic_in) : '--'}
+                      <div className="text-sm font-semibold tabular-nums mt-1.5">
+                        {srvInfo
+                          ? `${formatBytes(srvInfo.today_traffic_in)} / ${formatBytes(srvInfo.today_traffic_out)}`
+                          : '--'}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                        端口 15443 / HTTP {srvInfo?.vhost_http_port || '--'}
+                      <div className="text-[11px] text-[var(--text-muted)] truncate mt-1">
+                        frps {srvInfo?.version ? `v${srvInfo.version}` : '--'} · HTTP :{srvInfo?.vhost_http_port || '--'}
                       </div>
                     </div>
 
                     <div className="glass-panel p-3.5">
                       <div className="text-[var(--text-secondary)] flex items-center gap-1">
-                        <Activity size={12} className="text-emerald-400" />
-                        <span>frps 累计出站</span>
+                        <ArrowDownUp size={12} className="text-sky-400" />
+                        <span>历史累计（入 / 出）</span>
                       </div>
-                      <div className="text-lg font-semibold tabular-nums mt-1">
-                        {srvInfo ? formatBytes(srvInfo.total_traffic_out) : '--'}
+                      <div className="text-sm font-semibold tabular-nums mt-1.5">
+                        {srvInfo
+                          ? `${formatBytes(srvInfo.total_traffic_in)} / ${formatBytes(srvInfo.total_traffic_out)}`
+                          : '--'}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      <div className="text-[11px] text-[var(--text-muted)] truncate mt-1">
                         公网出口 {overview.public_host || '未设置'}
                       </div>
                     </div>
                   </div>
+
+                  {/* Connected Clients Strip */}
+                  {(overview.clients || []).length > 0 && (
+                    <div className="glass-panel px-3.5 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      {(overview.clients || []).map((c) => (
+                        <div key={c.client_id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                c.online ? 'bg-emerald-400' : 'bg-slate-400'
+                              }`}
+                            />
+                            <span>客户端：{c.hostname || c.client_id}</span>
+                          </span>
+                          {c.client_ip && (
+                            <span className="font-mono text-[var(--text-secondary)]">
+                              来源 IP {c.client_ip}
+                            </span>
+                          )}
+                          {c.version && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--surface-pill)] text-[var(--text-secondary)]">
+                              frpc v{c.version}
+                              {c.wire_protocol ? ` (${c.wire_protocol})` : ''}
+                            </span>
+                          )}
+                          <span className="font-mono text-[var(--text-muted)]">
+                            ID: {c.client_id}
+                          </span>
+                          {c.last_connected_at ? (
+                            <span className="text-[var(--text-muted)]">
+                              连接于 {formatUnixTime(c.last_connected_at)}
+                            </span>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -661,7 +744,7 @@ export function FrpDrawer() {
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         placeholder="搜索隧道名、域名、端口或关联服务..."
-                        className="w-full sm:w-56 px-3 py-1.5 rounded-xl text-xs bg-[var(--input-bg)] border border-[var(--card-border)]"
+                        className="w-full sm:w-52 px-3 py-1.5 rounded-xl text-xs bg-[var(--input-bg)] border border-[var(--card-border)]"
                       />
                       <div className="flex items-center gap-1">
                         {(['all', 'http', 'tcp', 'udp'] as ProtoFilter[]).map((p) => (
@@ -678,6 +761,17 @@ export function FrpDrawer() {
                           </button>
                         ))}
                       </div>
+                      <select
+                        value={sortMode}
+                        onChange={(e) => setSortMode(e.target.value as SortMode)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] bg-[var(--input-bg)] border border-[var(--card-border)] text-[var(--text-secondary)]"
+                        title="隧道排序方式"
+                      >
+                        <option value="default">默认排序</option>
+                        <option value="traffic">今日流量 ↓</option>
+                        <option value="conns">当前连接 ↓</option>
+                        <option value="name">名称 A-Z</option>
+                      </select>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -951,9 +1045,25 @@ export function FrpDrawer() {
                                         : t.remote_addr || '--')}
                                   </span>
                                   {overview?.frps_ok && (
-                                    <span className="text-[var(--text-muted)] tabular-nums">
-                                      连接 {t.cur_conns} · 今日入 {formatBytes(t.today_traffic_in)} /
-                                      出 {formatBytes(t.today_traffic_out)}
+                                    <span className="text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-2">
+                                      <span
+                                        className={
+                                          t.cur_conns > 0 ? 'text-sky-300 font-medium' : undefined
+                                        }
+                                      >
+                                        {t.cur_conns} 连接
+                                      </span>
+                                      <span>·</span>
+                                      <span>
+                                        今日 入 {formatBytes(t.today_traffic_in)} / 出{' '}
+                                        {formatBytes(t.today_traffic_out)}
+                                      </span>
+                                      {t.last_start_time && (
+                                        <>
+                                          <span>·</span>
+                                          <span>上线 {t.last_start_time}</span>
+                                        </>
+                                      )}
                                     </span>
                                   )}
                                 </div>
@@ -1023,42 +1133,105 @@ export function FrpDrawer() {
                               </div>
                             </div>
 
-                            {/* 7-day Traffic Panel */}
+                            {/* Expanded Details & 7-day Traffic Panel */}
                             {isExpanded && (
-                              <div className="pt-2 border-t border-[var(--card-border)] flex flex-col sm:flex-row sm:items-center gap-3">
+                              <div className="pt-2.5 border-t border-[var(--card-border)] space-y-3 text-[11px]">
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-xl bg-[var(--input-bg)] p-2.5">
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">客户端节点</div>
+                                    <div className="font-mono truncate mt-0.5">
+                                      {t.client_hostname || t.client_id || '--'}
+                                      {t.client_ip ? ` (${t.client_ip})` : ''}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">最近上线 / 断开</div>
+                                    <div className="tabular-nums truncate mt-0.5">
+                                      {t.last_start_time || '--'} / {t.last_close_time || '--'}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">带宽限制 / 模式</div>
+                                    <div className="truncate mt-0.5">
+                                      {t.bandwidth_limit || '不限速'}
+                                      {t.bandwidth_limit_mode ? ` (${t.bandwidth_limit_mode})` : ''}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">负载均衡 / 健康检查</div>
+                                    <div className="truncate mt-0.5">
+                                      {t.load_balancer_group || '默认'} /{' '}
+                                      {t.health_check_type || '未启用'}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">Host 重写 / 插件</div>
+                                    <div className="truncate mt-0.5">
+                                      {t.host_header_rewrite || '透传'} / {t.plugin || '无'}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--text-muted)]">客户端 ID</div>
+                                    <div className="font-mono truncate mt-0.5">
+                                      {t.client_id || '--'}
+                                    </div>
+                                  </div>
+                                </div>
+
                                 {trafficLoading && !tr ? (
-                                  <div className="text-[11px] text-[var(--text-muted)]">
+                                  <div className="text-[var(--text-muted)]">
                                     正在加载 7 日流量数据...
                                   </div>
                                 ) : tr ? (
-                                  <>
-                                    <div className="flex-1 min-w-0">
-                                      <Sparkline
-                                        values={normOut}
-                                        secondaryValues={normIn}
-                                        height={44}
-                                        primaryColor="#38bdf8"
-                                        secondaryColor="#34d399"
-                                      />
-                                    </div>
-                                    <div className="text-[11px] text-[var(--text-secondary)] space-y-0.5 tabular-nums shrink-0">
-                                      <div className="text-sky-300">
-                                        7 日出站总计：
-                                        {formatBytes(tr.traffic_out.reduce((a, b) => a + b, 0))}
+                                  <div className="space-y-2">
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                                      <div className="flex-1 min-w-0">
+                                        <Sparkline
+                                          values={normOut}
+                                          secondaryValues={normIn}
+                                          height={44}
+                                          primaryColor="#38bdf8"
+                                          secondaryColor="#34d399"
+                                        />
                                       </div>
-                                      <div className="text-emerald-300">
-                                        7 日入站总计：
-                                        {formatBytes(tr.traffic_in.reduce((a, b) => a + b, 0))}
-                                      </div>
-                                      {t.last_start_time && (
-                                        <div className="text-[var(--text-muted)]">
-                                          最近上线：{t.last_start_time}
+                                      <div className="text-[var(--text-secondary)] space-y-0.5 tabular-nums shrink-0">
+                                        <div className="text-sky-300">
+                                          7 日出站总计：
+                                          {formatBytes(tr.traffic_out.reduce((a, b) => a + b, 0))}
                                         </div>
-                                      )}
+                                        <div className="text-emerald-300">
+                                          7 日入站总计：
+                                          {formatBytes(tr.traffic_in.reduce((a, b) => a + b, 0))}
+                                        </div>
+                                      </div>
                                     </div>
-                                  </>
+
+                                    {tr.traffic_out.length > 0 && (
+                                      <div className="grid grid-cols-7 gap-1.5 text-center tabular-nums">
+                                        {tr.traffic_out.map((outVal, idx) => {
+                                          const inVal = tr.traffic_in[idx] || 0;
+                                          return (
+                                            <div
+                                              key={idx}
+                                              className="rounded-lg bg-[var(--input-bg)] px-1.5 py-1 border border-[var(--card-border)]"
+                                            >
+                                              <div className="text-[10px] text-[var(--text-muted)]">
+                                                {dayLabelFromOffset(idx, tr.traffic_out.length)}
+                                              </div>
+                                              <div className="text-[10px] text-sky-300 truncate">
+                                                ↑{formatBytes(outVal)}
+                                              </div>
+                                              <div className="text-[10px] text-emerald-300 truncate">
+                                                ↓{formatBytes(inVal)}
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
                                 ) : (
-                                  <div className="text-[11px] text-[var(--text-muted)]">
+                                  <div className="text-[var(--text-muted)]">
                                     暂无该隧道的历史流量记录
                                   </div>
                                 )}

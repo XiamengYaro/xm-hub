@@ -428,15 +428,31 @@ type frpcStoreTypedConf struct {
 }
 
 type frpsServerInfoRaw struct {
-	Version         string         `json:"version"`
-	BindPort        int            `json:"bindPort"`
-	VhostHTTPPort   int            `json:"vhostHTTPPort"`
-	VhostHTTPSPort  int            `json:"vhostHTTPSPort"`
-	TotalTrafficIn  int64          `json:"totalTrafficIn"`
-	TotalTrafficOut int64          `json:"totalTrafficOut"`
-	CurConns        int64          `json:"curConns"`
-	ClientCounts    int64          `json:"clientCounts"`
-	ProxyTypeCount  map[string]int `json:"proxyTypeCount"`
+	Version           string         `json:"version"`
+	BindPort          int            `json:"bindPort"`
+	VhostHTTPPort     int            `json:"vhostHTTPPort"`
+	VhostHTTPSPort    int            `json:"vhostHTTPSPort"`
+	TotalTrafficIn    int64          `json:"totalTrafficIn"`
+	TotalTrafficOut   int64          `json:"totalTrafficOut"`
+	CurConns          int64          `json:"curConns"`
+	ClientCounts      int64          `json:"clientCounts"`
+	MaxPoolCount      int            `json:"maxPoolCount"`
+	MaxPortsPerClient int            `json:"maxPortsPerClient"`
+	ProxyTypeCount    map[string]int `json:"proxyTypeCount"`
+}
+
+type frpsClientRaw struct {
+	Key              string `json:"key"`
+	User             string `json:"user"`
+	ClientID         string `json:"clientID"`
+	RunID            string `json:"runID"`
+	Version          string `json:"version"`
+	WireProtocol     string `json:"wireProtocol"`
+	Hostname         string `json:"hostname"`
+	ClientIP         string `json:"clientIP"`
+	FirstConnectedAt int64  `json:"firstConnectedAt"`
+	LastConnectedAt  int64  `json:"lastConnectedAt"`
+	Online           bool   `json:"online"`
 }
 
 type frpsProxiesListRaw struct {
@@ -445,6 +461,7 @@ type frpsProxiesListRaw struct {
 
 type frpsProxyEntryRaw struct {
 	Name            string `json:"name"`
+	ClientID        string `json:"clientID"`
 	TodayTrafficIn  int64  `json:"todayTrafficIn"`
 	TodayTrafficOut int64  `json:"todayTrafficOut"`
 	CurConns        int64  `json:"curConns"`
@@ -452,15 +469,24 @@ type frpsProxyEntryRaw struct {
 	LastCloseTime   string `json:"lastCloseTime"`
 	Status          string `json:"status"`
 	Conf            *struct {
-		Type          string   `json:"type"`
-		LocalIP       string   `json:"localIP"`
-		LocalPort     int      `json:"localPort"`
-		RemotePort    int      `json:"remotePort"`
-		CustomDomains []string `json:"customDomains"`
-		Subdomain     string   `json:"subdomain"`
-		Transport     *struct {
-			BandwidthLimit string `json:"bandwidthLimit"`
+		Type              string   `json:"type"`
+		LocalIP           string   `json:"localIP"`
+		LocalPort         int      `json:"localPort"`
+		RemotePort        int      `json:"remotePort"`
+		CustomDomains     []string `json:"customDomains"`
+		Subdomain         string   `json:"subdomain"`
+		HostHeaderRewrite string   `json:"hostHeaderRewrite"`
+		Transport         *struct {
+			BandwidthLimit     string `json:"bandwidthLimit"`
+			BandwidthLimitMode string `json:"bandwidthLimitMode"`
 		} `json:"transport"`
+		LoadBalancer *struct {
+			Group string `json:"group"`
+		} `json:"loadBalancer"`
+		HealthCheck *struct {
+			Type            string `json:"type"`
+			IntervalSeconds int    `json:"intervalSeconds"`
+		} `json:"healthCheck"`
 	} `json:"conf"`
 }
 
@@ -542,39 +568,78 @@ func (m *Manager) fetchFRPCStore(ctx context.Context, ep FRPEndpointConfig) ([]j
 	return resp.Proxies, parsed, nil
 }
 
-func (m *Manager) fetchFRPSOverview(ctx context.Context, ep FRPEndpointConfig) (*FRPSServerInfo, map[string]frpsProxyEntryRaw, error) {
+func (m *Manager) fetchFRPSOverview(ctx context.Context, ep FRPEndpointConfig) (*FRPSServerInfo, []FRPSClientInfo, map[string]frpsProxyEntryRaw, error) {
 	status, body, err := m.doRequest(ctx, ep, http.MethodGet, "/api/serverinfo", nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if status >= 400 {
-		return nil, nil, errors.New(extractAPIError(status, body))
+		return nil, nil, nil, errors.New(extractAPIError(status, body))
 	}
 	var rawInfo frpsServerInfoRaw
 	if err := json.Unmarshal(body, &rawInfo); err != nil {
-		return nil, nil, fmt.Errorf("parse frps serverinfo: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse frps serverinfo: %w", err)
 	}
 	info := &FRPSServerInfo{
-		Version:         rawInfo.Version,
-		BindPort:        rawInfo.BindPort,
-		VhostHTTPPort:   rawInfo.VhostHTTPPort,
-		VhostHTTPSPort:  rawInfo.VhostHTTPSPort,
-		TotalTrafficIn:  rawInfo.TotalTrafficIn,
-		TotalTrafficOut: rawInfo.TotalTrafficOut,
-		CurConns:        rawInfo.CurConns,
-		ClientCounts:    rawInfo.ClientCounts,
-		ProxyTypeCount:  rawInfo.ProxyTypeCount,
+		Version:           rawInfo.Version,
+		BindPort:          rawInfo.BindPort,
+		VhostHTTPPort:     rawInfo.VhostHTTPPort,
+		VhostHTTPSPort:    rawInfo.VhostHTTPSPort,
+		TotalTrafficIn:    rawInfo.TotalTrafficIn,
+		TotalTrafficOut:   rawInfo.TotalTrafficOut,
+		CurConns:          rawInfo.CurConns,
+		ClientCounts:      rawInfo.ClientCounts,
+		MaxPoolCount:      rawInfo.MaxPoolCount,
+		MaxPortsPerClient: rawInfo.MaxPortsPerClient,
+		ProxyTypeCount:    rawInfo.ProxyTypeCount,
 	}
 	if info.ProxyTypeCount == nil {
 		info.ProxyTypeCount = map[string]int{}
 	}
 
 	byName := make(map[string]frpsProxyEntryRaw)
+	var clients []FRPSClientInfo
 	proxyTypes := []string{"http", "https", "tcp", "udp", "stcp"}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+
+	// Fetch connected clients (/api/clients in frps v0.60+)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		st, b, reqErr := m.doRequest(ctx, ep, http.MethodGet, "/api/clients", nil)
+		if reqErr != nil || st >= 400 {
+			return
+		}
+		var rawClients []frpsClientRaw
+		if json.Unmarshal(b, &rawClients) != nil {
+			return
+		}
+		parsed := make([]FRPSClientInfo, 0, len(rawClients))
+		for _, rc := range rawClients {
+			cid := rc.ClientID
+			if cid == "" {
+				cid = rc.Key
+			}
+			parsed = append(parsed, FRPSClientInfo{
+				ClientID:         cid,
+				RunID:            rc.RunID,
+				User:             rc.User,
+				Hostname:         rc.Hostname,
+				ClientIP:         rc.ClientIP,
+				Version:          rc.Version,
+				WireProtocol:     rc.WireProtocol,
+				Online:           rc.Online,
+				FirstConnectedAt: rc.FirstConnectedAt,
+				LastConnectedAt:  rc.LastConnectedAt,
+			})
+		}
+		mu.Lock()
+		clients = parsed
+		mu.Unlock()
+	}()
+
 	for _, pt := range proxyTypes {
-		// Only query types that frps reports (>0) or always check http/tcp so empty types don't error
 		if count, ok := info.ProxyTypeCount[pt]; ok && count == 0 {
 			continue
 		}
@@ -601,7 +666,12 @@ func (m *Manager) fetchFRPSOverview(ctx context.Context, ep FRPEndpointConfig) (
 	}
 	wg.Wait()
 
-	return info, byName, nil
+	for _, item := range byName {
+		info.TodayTrafficIn += item.TodayTrafficIn
+		info.TodayTrafficOut += item.TodayTrafficOut
+	}
+
+	return info, clients, byName, nil
 }
 
 func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
@@ -614,6 +684,7 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 		Configured:          cfg.Enabled && (cfg.FRPC.Enabled || cfg.FRPS.Enabled),
 		FRPCHostID:          cfg.FRPC.HostID,
 		FRPSHostID:          cfg.FRPS.HostID,
+		Clients:             []FRPSClientInfo{},
 		Tunnels:             []TunnelItem{},
 		DefaultDomainSuffix: cfg.DefaultDomainSuffix,
 		PublicHost:          cfg.PublicHost,
@@ -624,6 +695,7 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 		frpcStatuses []frpcStatusEntry
 		frpcStoreMap map[string]frpcStoreTypedConf
 		frpsInfo     *FRPSServerInfo
+		frpsClients  []FRPSClientInfo
 		frpsProxies  map[string]frpsProxyEntryRaw
 		frpcErr      error
 		frpsErr      error
@@ -653,12 +725,13 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			info, proxies, err := m.fetchFRPSOverview(ctx, cfg.FRPS)
+			info, clients, proxies, err := m.fetchFRPSOverview(ctx, cfg.FRPS)
 			if err != nil {
 				frpsErr = err
 				return
 			}
 			frpsInfo = info
+			frpsClients = clients
 			frpsProxies = proxies
 		}()
 	} else {
@@ -674,8 +747,24 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 	if frpsErr == nil {
 		out.FRPSOk = true
 		out.ServerInfo = frpsInfo
+		if frpsClients != nil {
+			sort.Slice(frpsClients, func(i, j int) bool {
+				if frpsClients[i].Online != frpsClients[j].Online {
+					return frpsClients[i].Online
+				}
+				return frpsClients[i].Hostname < frpsClients[j].Hostname
+			})
+			out.Clients = frpsClients
+		}
 	} else {
 		out.FRPSError = frpsErr.Error()
+	}
+
+	clientByID := make(map[string]FRPSClientInfo, len(frpsClients))
+	for _, c := range frpsClients {
+		if c.ClientID != "" {
+			clientByID[c.ClientID] = c
+		}
 	}
 
 	merged := make(map[string]*TunnelItem)
@@ -692,6 +781,7 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 			Err:        st.Err,
 			LocalIP:    ip,
 			LocalPort:  port,
+			Plugin:     st.Plugin,
 			RemoteAddr: st.RemoteAddr,
 		}
 		if item.Type == "tcp" || item.Type == "udp" {
@@ -752,8 +842,16 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 				item.RemotePort = fp.Conf.RemotePort
 				item.CustomDomains = fp.Conf.CustomDomains
 				item.Subdomain = fp.Conf.Subdomain
+				item.HostHeaderRewrite = fp.Conf.HostHeaderRewrite
 				if fp.Conf.Transport != nil {
 					item.BandwidthLimit = fp.Conf.Transport.BandwidthLimit
+					item.BandwidthLimitMode = fp.Conf.Transport.BandwidthLimitMode
+				}
+				if fp.Conf.LoadBalancer != nil {
+					item.LoadBalancerGroup = fp.Conf.LoadBalancer.Group
+				}
+				if fp.Conf.HealthCheck != nil {
+					item.HealthCheckType = fp.Conf.HealthCheck.Type
 				}
 			}
 			merged[name] = item
@@ -768,13 +866,30 @@ func (m *Manager) GetOverview(ctx context.Context) (OverviewResponse, error) {
 				if item.RemotePort == 0 && fp.Conf.RemotePort > 0 {
 					item.RemotePort = fp.Conf.RemotePort
 				}
-				if item.BandwidthLimit == "" && fp.Conf.Transport != nil {
-					item.BandwidthLimit = fp.Conf.Transport.BandwidthLimit
+				if item.HostHeaderRewrite == "" {
+					item.HostHeaderRewrite = fp.Conf.HostHeaderRewrite
+				}
+				if fp.Conf.Transport != nil {
+					if item.BandwidthLimit == "" {
+						item.BandwidthLimit = fp.Conf.Transport.BandwidthLimit
+					}
+					item.BandwidthLimitMode = fp.Conf.Transport.BandwidthLimitMode
+				}
+				if fp.Conf.LoadBalancer != nil {
+					item.LoadBalancerGroup = fp.Conf.LoadBalancer.Group
+				}
+				if fp.Conf.HealthCheck != nil {
+					item.HealthCheckType = fp.Conf.HealthCheck.Type
 				}
 			}
 			if item.Status == "" || (item.Status == "configured" && fp.Status != "") {
 				item.Status = fp.Status
 			}
+		}
+		item.ClientID = fp.ClientID
+		if cInfo, found := clientByID[fp.ClientID]; found {
+			item.ClientHostname = cInfo.Hostname
+			item.ClientIP = cInfo.ClientIP
 		}
 		item.TodayTrafficIn = fp.TodayTrafficIn
 		item.TodayTrafficOut = fp.TodayTrafficOut
@@ -1209,7 +1324,7 @@ func (m *Manager) TestConnection(ctx context.Context, upd FRPConfigUpdate) TestR
 	}
 
 	if cfg.FRPS.Enabled && cfg.FRPS.URL != "" {
-		info, _, err := m.fetchFRPSOverview(ctx, cfg.FRPS)
+		info, _, _, err := m.fetchFRPSOverview(ctx, cfg.FRPS)
 		if err != nil {
 			res.FRPSMessage = err.Error()
 		} else {

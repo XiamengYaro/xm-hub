@@ -207,8 +207,11 @@ func TestManagerOverviewCRUDProtectionAndSnapshots(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"version":"0.71.0","bindPort":15443,"vhostHTTPPort":18080,"totalTrafficIn":1000,"totalTrafficOut":5000,"curConns":3,"clientCounts":1,"proxyTypeCount":{"http":2}}`))
 	})
+	frpsMux.HandleFunc("/api/clients", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"clientID":"c-nas","hostname":"XM-HomeCenter","clientIP":"198.51.100.2","version":"0.69.1","wireProtocol":"v1","online":true,"firstConnectedAt":1700000000,"lastConnectedAt":1700000100}]`))
+	})
 	frpsMux.HandleFunc("/api/proxy/http", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"proxies":[{"name":"gitea","todayTrafficIn":123,"todayTrafficOut":456,"curConns":2,"lastStartTime":"12-07 10:00:00","status":"online"}]}`))
+		_, _ = w.Write([]byte(`{"proxies":[{"name":"gitea","clientID":"c-nas","todayTrafficIn":123,"todayTrafficOut":456,"curConns":2,"lastStartTime":"12-07 10:00:00","status":"online"}]}`))
 	})
 	frpsMux.HandleFunc("/api/traffic/gitea", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"name":"gitea","trafficIn":[10,20],"trafficOut":[30,40]}`))
@@ -267,11 +270,14 @@ func TestManagerOverviewCRUDProtectionAndSnapshots(t *testing.T) {
 		t.Fatalf("expected 2 tunnels, got %d", len(ov.Tunnels))
 	}
 
+	if len(ov.Clients) != 1 || ov.Clients[0].Hostname != "XM-HomeCenter" || ov.ServerInfo == nil || ov.ServerInfo.TodayTrafficOut != 456 {
+		t.Fatalf("expected clients and today traffic summary, got clients=%+v server=%+v", ov.Clients, ov.ServerInfo)
+	}
 	var foundGitea, foundProtected bool
 	for _, tn := range ov.Tunnels {
 		if tn.Name == "gitea" {
 			foundGitea = true
-			if tn.MatchedServiceID != svcGitea.ID || tn.TodayTrafficOut != 456 || tn.CurConns != 2 {
+			if tn.MatchedServiceID != svcGitea.ID || tn.TodayTrafficOut != 456 || tn.CurConns != 2 || tn.ClientHostname != "XM-HomeCenter" {
 				t.Fatalf("unexpected gitea merged tunnel: %+v", tn)
 			}
 		}

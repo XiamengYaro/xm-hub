@@ -59,15 +59,32 @@ type FRPConfigUpdate struct {
 }
 
 type FRPSServerInfo struct {
-	Version         string         `json:"version"`
-	BindPort        int            `json:"bind_port"`
-	VhostHTTPPort   int            `json:"vhost_http_port"`
-	VhostHTTPSPort  int            `json:"vhost_https_port"`
-	TotalTrafficIn  int64          `json:"total_traffic_in"`
-	TotalTrafficOut int64          `json:"total_traffic_out"`
-	CurConns        int64          `json:"cur_conns"`
-	ClientCounts    int64          `json:"client_counts"`
-	ProxyTypeCount  map[string]int `json:"proxy_type_count"`
+	Version           string         `json:"version"`
+	BindPort          int            `json:"bind_port"`
+	VhostHTTPPort     int            `json:"vhost_http_port"`
+	VhostHTTPSPort    int            `json:"vhost_https_port"`
+	TotalTrafficIn    int64          `json:"total_traffic_in"`
+	TotalTrafficOut   int64          `json:"total_traffic_out"`
+	TodayTrafficIn    int64          `json:"today_traffic_in"`
+	TodayTrafficOut   int64          `json:"today_traffic_out"`
+	CurConns          int64          `json:"cur_conns"`
+	ClientCounts      int64          `json:"client_counts"`
+	MaxPoolCount      int            `json:"max_pool_count"`
+	MaxPortsPerClient int            `json:"max_ports_per_client"`
+	ProxyTypeCount    map[string]int `json:"proxy_type_count"`
+}
+
+type FRPSClientInfo struct {
+	ClientID         string `json:"client_id"`
+	RunID            string `json:"run_id,omitempty"`
+	User             string `json:"user,omitempty"`
+	Hostname         string `json:"hostname,omitempty"`
+	ClientIP         string `json:"client_ip,omitempty"`
+	Version          string `json:"version,omitempty"`
+	WireProtocol     string `json:"wire_protocol,omitempty"`
+	Online           bool   `json:"online"`
+	FirstConnectedAt int64  `json:"first_connected_at,omitempty"`
+	LastConnectedAt  int64  `json:"last_connected_at,omitempty"`
 }
 
 type TunnelItem struct {
@@ -84,7 +101,15 @@ type TunnelItem struct {
 	CustomDomains      []string `json:"custom_domains,omitempty"`
 	Subdomain          string   `json:"subdomain,omitempty"`
 	BandwidthLimit     string   `json:"bandwidth_limit,omitempty"`
+	BandwidthLimitMode string   `json:"bandwidth_limit_mode,omitempty"`
+	LoadBalancerGroup  string   `json:"load_balancer_group,omitempty"`
+	HealthCheckType    string   `json:"health_check_type,omitempty"`
+	HostHeaderRewrite  string   `json:"host_header_rewrite,omitempty"`
+	Plugin             string   `json:"plugin,omitempty"`
 	RemoteAddr         string   `json:"remote_addr,omitempty"`
+	ClientID           string   `json:"client_id,omitempty"`
+	ClientHostname     string   `json:"client_hostname,omitempty"`
+	ClientIP           string   `json:"client_ip,omitempty"`
 	TodayTrafficIn     int64    `json:"today_traffic_in"`
 	TodayTrafficOut    int64    `json:"today_traffic_out"`
 	CurConns           int64    `json:"cur_conns"`
@@ -95,18 +120,19 @@ type TunnelItem struct {
 }
 
 type OverviewResponse struct {
-	Configured          bool            `json:"configured"`
-	FRPCOk              bool            `json:"frpc_ok"`
-	FRPCError           string          `json:"frpc_error,omitempty"`
-	FRPSOk              bool            `json:"frps_ok"`
-	FRPSError           string          `json:"frps_error,omitempty"`
-	FRPCHostID          string          `json:"frpc_host_id,omitempty"`
-	FRPSHostID          string          `json:"frps_host_id,omitempty"`
-	ServerInfo          *FRPSServerInfo `json:"server_info,omitempty"`
-	Tunnels             []TunnelItem    `json:"tunnels"`
-	DefaultDomainSuffix string          `json:"default_domain_suffix"`
-	PublicHost          string          `json:"public_host"`
-	UpdatedAt           int64           `json:"updated_at"`
+	Configured          bool             `json:"configured"`
+	FRPCOk              bool             `json:"frpc_ok"`
+	FRPCError           string           `json:"frpc_error,omitempty"`
+	FRPSOk              bool             `json:"frps_ok"`
+	FRPSError           string           `json:"frps_error,omitempty"`
+	FRPCHostID          string           `json:"frpc_host_id,omitempty"`
+	FRPSHostID          string           `json:"frps_host_id,omitempty"`
+	ServerInfo          *FRPSServerInfo  `json:"server_info,omitempty"`
+	Clients             []FRPSClientInfo `json:"clients"`
+	Tunnels             []TunnelItem     `json:"tunnels"`
+	DefaultDomainSuffix string           `json:"default_domain_suffix"`
+	PublicHost          string           `json:"public_host"`
+	UpdatedAt           int64            `json:"updated_at"`
 }
 
 type ProxyInput struct {
